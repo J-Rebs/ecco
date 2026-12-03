@@ -2,24 +2,61 @@
 
 > *"Ecco!"* — Italian for *"Here it is!"* or *"Behold!"*
 
-Another AI Chatbot. 
-
 # What is this repo?
 
-This repo is meant to serve as a learning environment for building an open source chatbot. 
+This repo is meant to serve as a learning environment for building an open source cli chatbot.
+
+It should serve as harness for people with different backgrounds to experiment with how they can use AI.
 
 # What is the development philosophy behind this repo? 
 
-1. Learning and development are iterative. Relatedly, good things develop slowly then suddenly. 
-2. AI should aid development but not supplant learning. For example, using AI to scaffold a repo or do something you understand already is fine. Asking AI to replace the full coding process or write more code than you can comprehend is not.
-3. Rabbit holes are part of the proccess. 
-4. There is still an overall objective - build an efficient chatbot that aids but doesn't replace independent thinking and avoids delusional statements.
+1. AI will do the coding, so the user should figure out how to ensure they are still learning from the code. Rabbit holes are part of the learning process.
+2. All coding should produce human readable, truthful, and concise docs to aid understanding..
+
+# Getting Started
+
+## Prerequisites
+
+- Java 21+ and Maven 3.9+
+- [Ollama](https://ollama.com/) running locally (or via Docker: `docker run -d -p 11434:11434 --name ollama ollama/ollama`)
+
+## Build & Run
+
+```bash
+mvn package
+java -jar target/ecco-cli.jar
+```
+
+On startup, Ecco will:
+1. Ask for a local folder to store plain-text `.txt` chat session files (or pass `--storage /path/to/folder`).
+2. Check your configured model server (`ollama` by default) and automatically pull the default `mistral` model if the provider supports pulling and it isn't installed yet (override with `--model <name>`).
+3. Start an interactive chat loop with a bounded sliding-window session memory (`--max-tokens`, `--max-messages`).
+
+Run `java -jar target/ecco-cli.jar --help` for CLI options, or type `/help` in a session for interactive commands (`/new`, `/sessions`, `/load`, `/history`, `/memory`, `/clear`, `/model`, `/models`, `/system`, `/exit`).
+
+## Experimenting (Models, Providers, and Prompts)
+
+- **Switch model at startup**: pass `--model <name>` (or set `ECCO_MODEL`). Example:
+  ```bash
+  java -jar target/ecco-cli.jar --model llama3.2:3b
+  ```
+- **Switch model mid-session**: run `/model <name>` inside the CLI (use `/models` to list available models). Your current session memory stays intact and the switch is noted in the session `.txt` file.
+- **Switch system prompt**: pass `--system "..."`, `--system-file prompt.txt`, or `ECCO_SYSTEM_PROMPT`, or change it live with `/system <prompt>`.
+- **Switch backend provider**: pass `--provider openai-compatible --host <url> --model <name>` (plus `--api-key` or `ECCO_API_KEY` if needed). Example for a local `llama-server`:
+  ```bash
+  java -jar target/ecco-cli.jar --provider openai-compatible --host http://localhost:8080 --model mistral
+  ```
+- **Add a new provider**: implement `com.ecco.model.ModelClient` and register it in `ModelClientFactory`.
+
+## Documentation
+
+See [docs/architecture.md](docs/architecture.md) for a concise walkthrough of how the chat loop, streaming clients, sliding-window memory, plain-text storage, and tests work.
+
+## Run Tests
+
+```bash
+mvn test
+```
 
 
-# A general roadmap
 
-First, this project will seek to build a very useful "local chatbot". This chatbot will run as a local program and not reqiure web resources. It may or may not have some form of persisted data, but this will not be very durable. For example, maybe the data is just kept on some desktop file. If this file is deleted, data is lost.
-
-As part of the first goal, the chatbot should also have guardrails and ethics included. It shouldn't be able to do things which are nefarious as we the developers define it. Whether that is possible should be engaged with directly. In some ways, we are just going to wrap open weight models, but we should still be thoughtful.
-
-If the first goal succeeds, the second goal will seek to develop a portable deployment system for the chatbot. That is to say the chatbot can be deployed on a variety of cloud providers without locking into a given providers way of doing things. For example, this online chatbot might use an open source no-sql database vs say dynamodb. This does not have to be a super scalable system.

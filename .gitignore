@@ -47,5 +47,18 @@ out/
 # IDE & Editors
 .vscode/
 .idea/
+*.iml
 *.swp
 *.swo
+
+# Java / Maven
+target/
+*.class
+*.jar
+*.war
+*.ear
+hs_err_pid*
+
+# Local chat storage (default folder)
+ecco-chats/
+
