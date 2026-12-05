@@ -1,10 +1,15 @@
 package com.ecco;
 
+import com.ecco.context.ContextFileStore;
+import com.ecco.context.FileInspector;
+import com.ecco.context.FileInspector.FileSnapshot;
 import com.ecco.memory.SessionMemory;
+import com.ecco.model.CancellationToken;
 import com.ecco.model.ChatMessage;
 import com.ecco.model.ChatMessage.Role;
 import com.ecco.model.ModelClient;
 import com.ecco.model.ModelClient.PullProgress;
+import com.ecco.runtime.LocalRuntime;
 import com.ecco.storage.PlainTextSessionStore;
 
 import java.io.BufferedReader;
@@ -12,85 +17,168 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Interactive command-line loop for chatting with a local or pluggable model.
  *
- * <p>Provider-agnostic: depends only on {@link ModelClient}, so switching
+ * <p>
+ * Provider-agnostic: depends only on {@link ModelClient}, so switching
  * models or backends does not affect the chat loop, session memory, or
  * plain-text storage.
  */
 public class ChatCli {
 
+    private static final Pattern LINE_RANGE_PATTERN = Pattern.compile("^(\\d+)-(\\d+)$");
+
     private final CliConfig config;
     private final ModelClient modelClient;
     private final PlainTextSessionStore store;
+    private final ContextFileStore contextStore;
+    private final FileInspector fileInspector;
+    private final LocalRuntime localRuntime;
     private final BufferedReader in;
     private final PrintWriter out;
 
     private String currentModel;
     private SessionMemory memory;
     private Path currentSessionFile;
+    private final Map<String, FileSnapshot> attachedFiles = new LinkedHashMap<>();
+    private final Map<String, String> loadedContexts = new LinkedHashMap<>();
+    private final AtomicReference<CancellationToken> activeRequest = new AtomicReference<>();
 
     public ChatCli(
             CliConfig config,
             ModelClient modelClient,
             PlainTextSessionStore store,
             BufferedReader in,
+            PrintWriter out) throws IOException {
+        this(config, modelClient, store, new ContextFileStore(store.storageDir()), new FileInspector(), null, in, out);
+    }
+
+    public ChatCli(
+            CliConfig config,
+            ModelClient modelClient,
+            PlainTextSessionStore store,
+            ContextFileStore contextStore,
+            FileInspector fileInspector,
+            LocalRuntime localRuntime,
+            BufferedReader in,
             PrintWriter out) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.modelClient = Objects.requireNonNull(modelClient, "modelClient must not be null");
         this.store = Objects.requireNonNull(store, "store must not be null");
+        this.contextStore = Objects.requireNonNull(contextStore, "contextStore must not be null");
+        this.fileInspector = Objects.requireNonNull(fileInspector, "fileInspector must not be null");
+        this.localRuntime = localRuntime;
         this.in = Objects.requireNonNull(in, "in must not be null");
         this.out = Objects.requireNonNull(out, "out must not be null");
         this.currentModel = config.model();
+        int initialMemoryTokens = config.resolveMaxMemoryTokens(
+                modelClient.recommendedMaxMemoryTokens(currentModel));
         this.memory = new SessionMemory(
                 config.systemPrompt(),
-                config.maxMemoryTokens(),
+                initialMemoryTokens,
                 config.maxMemoryMessages());
     }
 
+    public String activeModel() {
+        return currentModel;
+    }
+
     /**
-     * Runs the startup model-readiness/pull loop and then the interactive chat loop.
+     * Cancels an in-flight model response if one is currently streaming.
+     *
+     * @return {@code true} if an active reply was interrupted, {@code false} if the CLI is idle.
+     */
+    public boolean interruptActiveRequest() {
+        CancellationToken token = activeRequest.get();
+        if (token != null) {
+            token.cancel();
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Runs the startup model-readiness/pull loop and then the interactive chat
+     * loop.
      */
     public void run() throws IOException {
         printBanner();
 
-        if (!ensureModelReady(currentModel)) {
-            out.println("Exiting Ecco.");
-            out.flush();
-            return;
-        }
-
-        startNewSession();
-        out.println("Type a message to chat, or /help for commands.");
-        out.flush();
-
-        boolean running = true;
-        while (running) {
-            out.print("\nyou > ");
-            out.flush();
-
-            String line = in.readLine();
-            if (line == null) {
-                out.println("\nGoodbye!");
+        try {
+            if (!ensureModelReady(currentModel)) {
+                out.println("Exiting Ecco.");
                 out.flush();
-                break;
+                return;
             }
 
-            String trimmed = line.trim();
-            if (trimmed.isEmpty()) {
-                continue;
-            }
+            initializeWorkspaceContext();
+            startNewSession();
+            attachInitialFiles();
+            out.println("Type a message to chat, `/file <path>` to examine files, Ctrl+C to stop a reply, or `/help` for commands.");
+            out.flush();
 
-            if (trimmed.startsWith("/")) {
-                running = handleCommand(trimmed);
-            } else {
-                handleUserMessage(trimmed);
+            boolean running = true;
+            while (running) {
+                out.print("\nyou [ctx " + memory.remainingPercent() + "% left] > ");
+                out.flush();
+
+                String line = in.readLine();
+                if (line == null) {
+                    out.println("\nGoodbye!");
+                    out.flush();
+                    break;
+                }
+
+                String trimmed = line.trim();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+
+                if (trimmed.startsWith("/")) {
+                    running = handleCommand(trimmed);
+                } else {
+                    handleUserMessage(trimmed);
+                }
+            }
+        } finally {
+            unloadModelQuietly(currentModel);
+            if (localRuntime != null) {
+                localRuntime.close();
             }
         }
+    }
+
+    private void initializeWorkspaceContext() {
+        try {
+            Path defaultFile = contextStore.ensureDefaultContextFile();
+            String existing = contextStore.load(ContextFileStore.DEFAULT_CONTEXT_NAME, maxContextChars());
+            if (existing.contains("\n- ") || existing.lines().count() > 4) {
+                loadedContexts.put(ContextFileStore.DEFAULT_CONTEXT_NAME, existing);
+                refreshPinnedContext();
+                out.println("Loaded context file: " + defaultFile.getFileName());
+                out.flush();
+            }
+        } catch (IOException e) {
+            out.println("[warn] Could not initialize context file: " + e.getMessage());
+            out.flush();
+        }
+    }
+
+    private void attachInitialFiles() {
+        for (Path path : config.initialFiles()) {
+            attachPath(path, null, null);
+        }
+        out.flush();
     }
 
     /**
@@ -101,8 +189,15 @@ public class ChatCli {
     boolean ensureModelReady(String modelName) throws IOException {
         String targetModel = modelName;
 
+        boolean attemptedAutoStart = false;
         while (true) {
             if (!modelClient.isServerReachable()) {
+                if (!attemptedAutoStart && localRuntime != null) {
+                    attemptedAutoStart = true;
+                    if (localRuntime.ensureRunning(modelClient, out)) {
+                        continue;
+                    }
+                }
                 out.println("Could not reach " + modelClient.providerName() + " at " + modelClient.endpoint());
                 out.println(modelClient.connectionHint());
                 out.println("Press Enter to retry, or type 'quit' to exit.");
@@ -145,7 +240,7 @@ public class ChatCli {
                         + modelClient.providerName() + "...");
                 out.flush();
 
-                final String[] lastPrinted = {""};
+                final String[] lastPrinted = { "" };
                 modelClient.pullModel(targetModel, progress -> printPullProgress(progress, lastPrinted));
                 out.println("Successfully pulled model: " + targetModel);
                 out.flush();
@@ -196,24 +291,39 @@ public class ChatCli {
         out.print("\necco > ");
         out.flush();
 
+        CancellationToken cancellation = new CancellationToken();
+        activeRequest.set(cancellation);
         try {
             String reply = modelClient.chat(currentModel, memory.getContextMessages(), token -> {
                 out.print(token);
                 out.flush();
-            });
-            out.println();
+            }, cancellation);
+
+            if (cancellation.isCancelled()) {
+                out.println("\n[interrupted]");
+            } else {
+                out.println();
+            }
             out.flush();
 
-            ChatMessage assistantMessage = ChatMessage.of(Role.ASSISTANT, reply);
-            memory.add(assistantMessage);
-            try {
-                store.appendMessage(currentSessionFile, assistantMessage);
-            } catch (IOException e) {
-                out.println("[warn] Could not save assistant reply to disk: " + e.getMessage());
+            if (!reply.isBlank()) {
+                ChatMessage assistantMessage = ChatMessage.of(Role.ASSISTANT, reply);
+                memory.add(assistantMessage);
+                try {
+                    store.appendMessage(currentSessionFile, assistantMessage);
+                } catch (IOException e) {
+                    out.println("[warn] Could not save assistant reply to disk: " + e.getMessage());
+                }
             }
         } catch (IOException e) {
-            out.println("\n[error] Failed to get response from model '" + currentModel + "': " + e.getMessage());
+            if (cancellation.isCancelled()) {
+                out.println("\n[interrupted]");
+            } else {
+                out.println("\n[error] Failed to get response from model '" + currentModel + "': " + e.getMessage());
+            }
             out.flush();
+        } finally {
+            activeRequest.compareAndSet(cancellation, null);
         }
     }
 
@@ -239,6 +349,12 @@ public class ChatCli {
                 memory.clear();
                 out.println("Cleared in-session memory (text file on disk is unchanged).");
             }
+            case "/file", "/read" -> handleFileCommand(argument);
+            case "/files" -> listAttachedFiles();
+            case "/drop" -> handleDropCommand(argument);
+            case "/context" -> handleContextCommand(argument);
+            case "/summarize" -> saveContextSummary(argument);
+            case "/remember" -> addContextNote(argument);
             case "/model", "/models" -> handleModelCommand(argument);
             case "/system" -> handleSystemCommand(argument);
             default -> out.println("Unknown command: " + command + " (type /help for available commands)");
@@ -305,9 +421,292 @@ public class ChatCli {
         out.println("Session file : " + currentSessionFile);
         out.println("Provider     : " + modelClient.providerName() + " (" + modelClient.endpoint() + ")");
         out.println("Active model : " + currentModel);
+        String tuning = modelClient.tuningDescription(currentModel);
+        if (!tuning.isBlank()) {
+            out.println("Tuning       : " + tuning);
+        }
         out.println("Messages     : " + memory.messageCount() + " / " + memory.maxMessages());
-        out.println("Est. tokens  : ~" + memory.estimatedTokens() + " / " + memory.maxTokens());
+        out.println("Est. tokens  : ~" + memory.estimatedTokens() + " / " + memory.maxTokens()
+                + " (" + memory.remainingPercent() + "% left, ~" + memory.remainingTokens() + " tokens)");
         out.println("Evicted msgs : " + memory.evictedCount());
+        out.println("Attached     : " + (attachedFiles.isEmpty() ? "(none)" : String.join(", ", attachedFiles.keySet())));
+        out.println("Context files: " + (loadedContexts.isEmpty() ? "(none)" : String.join(", ", loadedContexts.keySet())));
+    }
+
+    private void handleFileCommand(String argument) {
+        if (argument.isEmpty()) {
+            out.println("Usage: /file <path> [start-end] [question]");
+            out.println("Examples:");
+            out.println("  /file README.md");
+            out.println("  /file src/main/java/com/ecco/Main.java 1-80 what does this class do?");
+            return;
+        }
+        String[] tokens = argument.split("\\s+", 3);
+        Path target = CliConfig.expandPath(tokens[0]);
+        Integer startLine = null;
+        Integer endLine = null;
+        String followUpQuestion = "";
+
+        if (tokens.length >= 2) {
+            Matcher matcher = LINE_RANGE_PATTERN.matcher(tokens[1]);
+            if (matcher.matches()) {
+                startLine = Integer.parseInt(matcher.group(1));
+                endLine = Integer.parseInt(matcher.group(2));
+                if (tokens.length == 3) {
+                    followUpQuestion = tokens[2].trim();
+                }
+            } else {
+                followUpQuestion = argument.substring(tokens[0].length()).trim();
+            }
+        }
+
+        FileSnapshot snapshot = attachPath(target, startLine, endLine);
+        if (snapshot != null && !followUpQuestion.isEmpty()) {
+            handleUserMessage("Regarding `" + snapshot.displayPath() + "`: " + followUpQuestion);
+        }
+    }
+
+    private FileSnapshot attachPath(Path target, Integer startLine, Integer endLine) {
+        try {
+            FileSnapshot snapshot = fileInspector.inspect(target, startLine, endLine, maxFileChars());
+            attachedFiles.put(snapshot.displayPath(), snapshot);
+            refreshPinnedContext();
+
+            if (snapshot.directory()) {
+                out.println("Attached directory: " + snapshot.displayPath()
+                        + " (" + snapshot.endLine() + " entries"
+                        + (snapshot.truncated() ? ", truncated" : "") + ")");
+            } else {
+                out.println("Attached file: " + snapshot.displayPath()
+                        + " (lines " + snapshot.startLine() + "-" + snapshot.endLine()
+                        + " of " + snapshot.totalLines()
+                        + (snapshot.truncated() ? ", truncated — use `/file "
+                        + snapshot.displayPath() + " " + (snapshot.endLine() + 1) + "-"
+                        + Math.min(snapshot.totalLines(), snapshot.endLine() + 80) + "` for more" : "") + ")");
+            }
+
+            try {
+                String summaryLine = snapshot.directory()
+                        ? "Examined directory `" + snapshot.displayPath() + "` (" + snapshot.totalLines() + " entries)"
+                        : "Examined file `" + snapshot.displayPath() + "` (lines "
+                        + snapshot.startLine() + "-" + snapshot.endLine() + " of " + snapshot.totalLines() + ")";
+                contextStore.appendNote(ContextFileStore.DEFAULT_CONTEXT_NAME, summaryLine);
+            } catch (IOException ignored) {
+                // Non-fatal: file is still attached in session memory.
+            }
+            return snapshot;
+        } catch (IOException | IllegalArgumentException e) {
+            out.println("[error] Could not inspect '" + target + "': " + e.getMessage());
+            return null;
+        }
+    }
+
+    private void listAttachedFiles() {
+        if (attachedFiles.isEmpty()) {
+            out.println("No files attached. Use `/file <path>` to inspect a file or directory.");
+            return;
+        }
+        out.println("Attached files in active context:");
+        for (FileSnapshot snap : attachedFiles.values()) {
+            int approxTokens = Math.max(1, snap.content().length() / 4);
+            String span = snap.directory()
+                    ? snap.endLine() + " entries"
+                    : "lines " + snap.startLine() + "-" + snap.endLine() + "/" + snap.totalLines();
+            out.println("  - " + snap.displayPath() + " (" + span + ", ~" + approxTokens + " tokens)");
+        }
+        out.println("Use `/drop <path>` or `/drop all` to remove files and free context tokens.");
+    }
+
+    private void handleDropCommand(String argument) {
+        if (attachedFiles.isEmpty()) {
+            out.println("No files are currently attached.");
+            return;
+        }
+        if (argument.isEmpty() || argument.equalsIgnoreCase("all")) {
+            int count = attachedFiles.size();
+            attachedFiles.clear();
+            refreshPinnedContext();
+            out.println("Detached " + count + " file(s) from active context.");
+            return;
+        }
+        if (attachedFiles.remove(argument) != null) {
+            refreshPinnedContext();
+            out.println("Detached: " + argument);
+        } else {
+            out.println("Not attached: " + argument + " (use `/files` to list attached files)");
+        }
+    }
+
+    private void handleContextCommand(String argument) throws IOException {
+        if (argument.isEmpty()) {
+            listContextFiles();
+            return;
+        }
+        String[] parts = argument.split("\\s+", 2);
+        String sub = parts[0].toLowerCase();
+        String rest = parts.length > 1 ? parts[1].trim() : "";
+
+        switch (sub) {
+            case "list" -> listContextFiles();
+            case "save" -> saveContextSummary(rest);
+            case "note" -> addContextNote(rest);
+            case "load" -> loadContextFile(rest);
+            case "unload" -> unloadContextFile(rest);
+            default -> out.println("""
+                    Usage:
+                      /context                List context files in storage
+                      /context save [name]    Ask the model to distill chat & files into a .md context file
+                      /context note <text>    Append a durable note directly to ecco-context.md
+                      /context load <name>    Pin a saved .md context file into active memory
+                      /context unload [name]  Unpin a context file (or `all`) from active memory""");
+        }
+    }
+
+    private void listContextFiles() throws IOException {
+        List<Path> files = contextStore.list();
+        out.println("Context folder: " + contextStore.contextDir());
+        if (files.isEmpty()) {
+            out.println("  (no context files yet — use `/context save <name>` or `/remember <note>`)");
+            return;
+        }
+        for (Path file : files) {
+            String name = ContextFileStore.stripExtension(file.getFileName().toString());
+            String active = loadedContexts.containsKey(name) ? " (loaded)" : "";
+            out.println("  - " + name + ".md" + active);
+        }
+    }
+
+    private void saveContextSummary(String rawName) {
+        String name = rawName == null || rawName.isBlank()
+                ? ContextFileStore.DEFAULT_CONTEXT_NAME
+                : rawName.trim();
+        if (memory.messageCount() == 0 && attachedFiles.isEmpty()) {
+            out.println("Nothing to summarize yet — chat or attach a `/file` first.");
+            return;
+        }
+
+        out.println("Creating context file '" + name + ".md' using " + currentModel + "...");
+        out.flush();
+
+        List<ChatMessage> prompt = new ArrayList<>(memory.getContextMessages());
+        prompt.add(ChatMessage.of(Role.USER,
+                "Distill the key facts, file findings, and decisions from our conversation and attached files "
+                        + "into a concise plain-text Markdown context note (bullet points, under 250 words) "
+                        + "that you can reload in a future chat session."));
+
+        CancellationToken cancellation = new CancellationToken();
+        activeRequest.set(cancellation);
+        try {
+            String summary = modelClient.chat(currentModel, prompt, token -> {
+                out.print(token);
+                out.flush();
+            }, cancellation);
+            if (cancellation.isCancelled()) {
+                out.println("\n[interrupted — context file not saved]");
+                out.flush();
+                return;
+            }
+            out.println();
+
+            String markdown = "# Ecco Context: " + name + "\n\n" + summary.strip() + "\n";
+            Path saved = contextStore.save(name, markdown);
+            loadedContexts.put(name, contextStore.load(name, maxContextChars()));
+            refreshPinnedContext();
+            out.println("Saved and loaded context file: " + saved);
+            if (currentSessionFile != null) {
+                store.appendNote(currentSessionFile, "Saved context file: " + saved.getFileName());
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            if (cancellation.isCancelled()) {
+                out.println("\n[interrupted — context file not saved]");
+            } else {
+                out.println("\n[error] Could not save context file '" + name + "': " + e.getMessage());
+            }
+        } finally {
+            activeRequest.compareAndSet(cancellation, null);
+        }
+        out.flush();
+    }
+
+    private void addContextNote(String note) {
+        if (note == null || note.isBlank()) {
+            out.println("Usage: /remember <note>  (or /context note <note>)");
+            return;
+        }
+        try {
+            Path file = contextStore.appendNote(ContextFileStore.DEFAULT_CONTEXT_NAME, note);
+            loadedContexts.put(
+                    ContextFileStore.DEFAULT_CONTEXT_NAME,
+                    contextStore.load(ContextFileStore.DEFAULT_CONTEXT_NAME, maxContextChars()));
+            refreshPinnedContext();
+            out.println("Saved note to " + file.getFileName() + " (and pinned in context).");
+        } catch (IOException | IllegalArgumentException e) {
+            out.println("[error] Could not write context note: " + e.getMessage());
+        }
+    }
+
+    private void loadContextFile(String rawName) {
+        if (rawName.isEmpty()) {
+            out.println("Usage: /context load <name> (use `/context` to list files)");
+            return;
+        }
+        String key = ContextFileStore.stripExtension(rawName.trim());
+        try {
+            String content = contextStore.load(key, maxContextChars());
+            loadedContexts.put(key, content);
+            refreshPinnedContext();
+            out.println("Loaded context file '" + key + ".md' into active memory.");
+        } catch (IOException | IllegalArgumentException e) {
+            out.println("[error] " + e.getMessage());
+        }
+    }
+
+    private void unloadContextFile(String rawName) {
+        if (loadedContexts.isEmpty()) {
+            out.println("No context files are currently loaded.");
+            return;
+        }
+        if (rawName.isEmpty() || rawName.equalsIgnoreCase("all")) {
+            int count = loadedContexts.size();
+            loadedContexts.clear();
+            refreshPinnedContext();
+            out.println("Unloaded " + count + " context file(s) from active memory (files on disk are unchanged).");
+            return;
+        }
+        String key = ContextFileStore.stripExtension(rawName.trim());
+        if (loadedContexts.remove(key) != null) {
+            refreshPinnedContext();
+            out.println("Unloaded context file: " + key + ".md");
+        } else {
+            out.println("Context file not loaded: " + key);
+        }
+    }
+
+    private void refreshPinnedContext() {
+        StringBuilder sb = new StringBuilder();
+        if (!loadedContexts.isEmpty()) {
+            sb.append("## Loaded Context Files\n");
+            for (Map.Entry<String, String> entry : loadedContexts.entrySet()) {
+                sb.append("### ").append(entry.getKey()).append(".md\n")
+                        .append(entry.getValue()).append("\n\n");
+            }
+        }
+        if (!attachedFiles.isEmpty()) {
+            sb.append("## Attached Local Files\n");
+            for (FileSnapshot snap : attachedFiles.values()) {
+                sb.append(snap.toPromptBlock()).append("\n\n");
+            }
+        }
+        memory.setPinnedContext(sb.toString());
+    }
+
+    private int maxFileChars() {
+        // Reserve room for system prompt + conversation turns inside tight num_ctx windows.
+        return Math.min(FileInspector.DEFAULT_MAX_CHARS, Math.max(1200, memory.maxTokens() * 2));
+    }
+
+    private int maxContextChars() {
+        return Math.min(ContextFileStore.DEFAULT_MAX_LOAD_CHARS, Math.max(1000, memory.maxTokens() * 2));
     }
 
     private void handleModelCommand(String newModel) throws IOException {
@@ -331,12 +730,30 @@ public class ChatCli {
             out.println("Kept current model: " + currentModel);
             return;
         }
-        if (!currentModel.equals(previous) && currentSessionFile != null) {
-            try {
-                store.appendNote(currentSessionFile, "Switched model: " + previous + " -> " + currentModel);
-            } catch (IOException e) {
-                out.println("[warn] Could not record model switch in session file: " + e.getMessage());
+        if (!currentModel.equals(previous)) {
+            unloadModelQuietly(previous);
+            int updatedBudget = config.resolveMaxMemoryTokens(
+                    modelClient.recommendedMaxMemoryTokens(currentModel));
+            memory.setMaxTokens(updatedBudget);
+            String tuning = modelClient.tuningDescription(currentModel);
+            if (!tuning.isBlank()) {
+                out.println("Active tuning: " + tuning);
             }
+            if (currentSessionFile != null) {
+                try {
+                    store.appendNote(currentSessionFile, "Switched model: " + previous + " -> " + currentModel);
+                } catch (IOException e) {
+                    out.println("[warn] Could not record model switch in session file: " + e.getMessage());
+                }
+            }
+        }
+    }
+
+    private void unloadModelQuietly(String modelName) {
+        try {
+            modelClient.unloadModel(modelName);
+        } catch (IOException ignored) {
+            // Best-effort cleanup on exit or model switch.
         }
     }
 
@@ -370,8 +787,13 @@ public class ChatCli {
         out.println("Model   : " + currentModel);
         out.println("Host    : " + modelClient.endpoint());
         out.println("Storage : " + store.storageDir());
-        out.println("Memory  : ~" + config.maxMemoryTokens() + " tokens / "
-                + config.maxMemoryMessages() + " messages");
+        out.println("Context : " + contextStore.contextDir());
+        out.println("Memory  : ~" + memory.maxTokens() + " tokens / "
+                + memory.maxMessages() + " messages");
+        String tuning = modelClient.tuningDescription(currentModel);
+        if (!tuning.isBlank()) {
+            out.println("Tuning  : " + tuning);
+        }
         out.println();
         out.flush();
     }
@@ -379,15 +801,22 @@ public class ChatCli {
     private void printHelp() {
         out.println("""
                 Commands:
-                  /help             Show this help message
-                  /new              Start a new plain-text chat session
-                  /sessions         List saved plain-text sessions in your storage folder
-                  /load <name>      Load a saved session file back into memory
-                  /history          Show messages currently in session memory
-                  /memory           Show session memory usage and file location
-                  /clear            Clear in-session memory (keeps file on disk)
-                  /model [name]     Show/list models or switch to another model (alias: /models)
-                  /system [prompt]  Show or update the active system prompt (or `/system clear`)
-                  /exit, /quit      Exit Ecco""");
+                  /help                      Show this help message
+                  /file <path> [a-b] [q]     Inspect a file/dir (optional line range & question; alias: /read)
+                  /files                     List files currently attached to context
+                  /drop [path|all]           Detach file(s) to free context tokens
+                  /context                   List/manage Ecco's own plain-text .md context files
+                  /context save [name]       Distill chat & files into a reusable .md context file (alias: /summarize)
+                  /remember <note>           Save a quick durable note into ecco-context.md
+                  /new                       Start a new plain-text chat session
+                  /sessions                  List saved plain-text sessions in your storage folder
+                  /load <name>               Load a saved session file back into memory
+                  /history                   Show messages currently in session memory
+                  /memory                    Show session memory, tuning, and attached file status
+                  /clear                     Clear in-session memory (keeps file on disk)
+                  /model [name]              Show/list models or switch to another model (alias: /models)
+                  /system [prompt]           Show or update the active system prompt (or `/system clear`)
+                  /exit, /quit               Unload model, stop managed runtime, and exit Ecco
+                Tip: Press Ctrl+C while Ecco is replying to interrupt mid-response without exiting.""");
     }
 }

@@ -86,4 +86,22 @@ class SessionMemoryTest {
         assertEquals(1, memory.getContextMessages().size());
         assertEquals(Role.USER, memory.getContextMessages().get(0).role());
     }
+
+    @Test
+    void reportsRemainingTokensAndPercentageAccurately() {
+        SessionMemory memory = new SessionMemory("", 100, 10);
+        assertEquals(100, memory.remainingTokens());
+        assertEquals(100, memory.remainingPercent());
+
+        // 200 chars -> 50 + 4 = 54 tokens -> 46 remaining (46%)
+        memory.add(ChatMessage.of(Role.USER, "a".repeat(200)));
+        assertEquals(46, memory.remainingTokens());
+        assertEquals(46, memory.remainingPercent());
+
+        // Single huge message clamps remaining to 0% rather than going negative
+        memory.clear();
+        memory.add(ChatMessage.of(Role.USER, "b".repeat(800)));
+        assertEquals(0, memory.remainingTokens());
+        assertEquals(0, memory.remainingPercent());
+    }
 }

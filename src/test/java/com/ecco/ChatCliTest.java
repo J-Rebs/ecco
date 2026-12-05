@@ -1,7 +1,12 @@
 package com.ecco;
 
+import com.ecco.context.ContextFileStore;
+import com.ecco.context.FileInspector;
+import com.ecco.model.CancellationToken;
 import com.ecco.model.ChatMessage;
 import com.ecco.model.ModelClient;
+import com.ecco.model.profile.ModelInferenceOptions;
+import com.ecco.runtime.LocalRuntime;
 import com.ecco.storage.PlainTextSessionStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -11,11 +16,13 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringReader;
 import java.io.StringWriter;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,11 +40,12 @@ class ChatCliTest {
         CliConfig config = new CliConfig(
                 tempDir,
                 "ollama",
-                "mistral",
+                "ministral-3:3b",
                 "http://localhost:11434",
                 null,
                 4096,
                 40,
+                ModelInferenceOptions.empty(),
                 "You are Ecco.",
                 false);
 
@@ -61,14 +69,17 @@ class ChatCliTest {
         cli.run();
 
         String output = outputBuffer.toString();
-        assertEquals(List.of("mistral", "llama3.2:3b"), fakeClient.pulledModels);
-        assertTrue(output.contains("Successfully pulled model: mistral"));
+        assertEquals(List.of("ministral-3:3b", "llama3.2:3b"), fakeClient.pulledModels);
+        assertEquals(List.of("ministral-3:3b", "llama3.2:3b"), fakeClient.unloadedModels);
+        assertTrue(output.contains("Successfully pulled model: ministral-3:3b"));
         assertTrue(output.contains("Updated system prompt: Speak like a concise scientist."));
         assertTrue(output.contains("Successfully pulled model: llama3.2:3b"));
-        assertTrue(output.contains("[mistral] Echo: Hello Ecco"));
+        assertTrue(output.contains("[ministral-3:3b] Echo: Hello Ecco"));
         assertTrue(output.contains("[llama3.2:3b] Echo: Still remember me?"));
         assertTrue(output.contains("Active model : llama3.2:3b"));
         assertTrue(output.contains("Messages     : 4 / 40"));
+        assertTrue(output.contains("you [ctx "));
+        assertTrue(output.contains("% left] > "));
 
         // Verify note block doesn't pollute reloaded conversation messages.
         List<Path> savedSessions = store.listSessions();
@@ -77,14 +88,147 @@ class ChatCliTest {
         List<ChatMessage> savedMessages = store.loadMessages(savedSessions.get(0));
         assertEquals(4, savedMessages.size());
         assertEquals("Hello Ecco", savedMessages.get(0).content());
-        assertEquals("[mistral] Echo: Hello Ecco", savedMessages.get(1).content());
+        assertEquals("[ministral-3:3b] Echo: Hello Ecco", savedMessages.get(1).content());
         assertEquals("Still remember me?", savedMessages.get(2).content());
         assertEquals("[llama3.2:3b] Echo: Still remember me?", savedMessages.get(3).content());
     }
 
-    private static final class FakeModelClient implements ModelClient {
+    @Test
+    void inspectsFilesCreatesContextFilesAndManagesLocalRuntimeLifecycle() throws IOException {
+        Path inspectedFile = tempDir.resolve("Demo.java");
+        Files.writeString(inspectedFile, "public class Demo {\n    int answer = 42;\n}\n");
+
+        FakeModelClient fakeClient = new FakeModelClient();
+        fakeClient.reachable = false;
+        AtomicBoolean runtimeStarted = new AtomicBoolean(false);
+        AtomicBoolean runtimeClosed = new AtomicBoolean(false);
+        LocalRuntime fakeRuntime = new LocalRuntime() {
+            @Override
+            public boolean ensureRunning(ModelClient client, PrintWriter out) {
+                runtimeStarted.set(true);
+                fakeClient.reachable = true;
+                return true;
+            }
+
+            @Override
+            public void close() {
+                runtimeClosed.set(true);
+            }
+        };
+
+        PlainTextSessionStore store = new PlainTextSessionStore(tempDir);
+        ContextFileStore contextStore = new ContextFileStore(tempDir);
+        CliConfig config = new CliConfig(
+                tempDir,
+                "ollama",
+                "ministral-3:3b",
+                "http://localhost:11434",
+                null,
+                4096,
+                40,
+                ModelInferenceOptions.empty(),
+                "You are Ecco.",
+                false);
+
+        String userScript = String.join("\n",
+                "/file " + inspectedFile + " what is answer?",
+                "/files",
+                "/remember Keep everything simple.",
+                "/context save demo-summary",
+                "/context",
+                "/drop all",
+                "/exit") + "\n";
+
+        StringWriter outputBuffer = new StringWriter();
+        ChatCli cli = new ChatCli(
+                config,
+                fakeClient,
+                store,
+                contextStore,
+                new FileInspector(),
+                fakeRuntime,
+                new BufferedReader(new StringReader(userScript)),
+                new PrintWriter(outputBuffer, true));
+
+        cli.run();
+
+        String output = outputBuffer.toString();
+        assertTrue(runtimeStarted.get());
+        assertTrue(runtimeClosed.get());
+        assertTrue(output.contains("Attached file:"));
+        assertTrue(fakeClient.lastSystemPromptSent.contains("int answer = 42;"));
+        assertTrue(Files.exists(contextStore.resolve("demo-summary")));
+        assertTrue(Files.readString(contextStore.resolve("ecco-context")).contains("Keep everything simple."));
+        assertTrue(output.contains("demo-summary.md (loaded)"));
+        assertTrue(output.contains("Detached 1 file(s)"));
+    }
+
+    @Test
+    void interruptsStreamingReplyMidResponseAndKeepsSessionRunning() throws IOException {
+        PlainTextSessionStore store = new PlainTextSessionStore(tempDir);
+        ContextFileStore contextStore = new ContextFileStore(tempDir);
+        CliConfig config = new CliConfig(
+                tempDir,
+                "ollama",
+                "ministral-3:3b",
+                "http://localhost:11434",
+                null,
+                4096,
+                40,
+                ModelInferenceOptions.empty(),
+                "You are Ecco.",
+                false);
+
+        AtomicBoolean firstCall = new AtomicBoolean(true);
+        ChatCli[] cliHolder = new ChatCli[1];
+        FakeModelClient interruptingClient = new FakeModelClient() {
+            @Override
+            public String chat(
+                    String modelName,
+                    List<ChatMessage> messages,
+                    Consumer<String> tokenConsumer,
+                    CancellationToken cancellationToken) throws IOException {
+                if (firstCall.compareAndSet(true, false)) {
+                    tokenConsumer.accept("Partial start");
+                    assertTrue(cliHolder[0].interruptActiveRequest());
+                    assertTrue(cancellationToken.isCancelled());
+                    return "Partial start";
+                }
+                return super.chat(modelName, messages, tokenConsumer, cancellationToken);
+            }
+        };
+
+        String userScript = String.join("\n",
+                "Tell me a very long story",
+                "Actually just say hi",
+                "/exit") + "\n";
+
+        StringWriter outputBuffer = new StringWriter();
+        ChatCli cli = new ChatCli(
+                config,
+                interruptingClient,
+                store,
+                contextStore,
+                new FileInspector(),
+                null,
+                new BufferedReader(new StringReader(userScript)),
+                new PrintWriter(outputBuffer, true));
+        cliHolder[0] = cli;
+
+        cli.run();
+
+        String output = outputBuffer.toString();
+        assertTrue(output.contains("Partial start"));
+        assertTrue(output.contains("[interrupted]"));
+        assertTrue(output.contains("[ministral-3:3b] Echo: Actually just say hi"));
+    }
+
+    private static class FakeModelClient implements ModelClient {
+        private boolean reachable = true;
+        private String lastSystemPromptSent = "";
         private final Set<String> available = new HashSet<>();
         private final List<String> pulledModels = new ArrayList<>();
+        private final List<String> unloadedModels = new ArrayList<>();
 
         @Override
         public String providerName() {
@@ -108,7 +252,7 @@ class ChatCliTest {
 
         @Override
         public boolean isServerReachable() {
-            return true;
+            return reachable;
         }
 
         @Override
@@ -131,10 +275,18 @@ class ChatCliTest {
 
         @Override
         public String chat(String modelName, List<ChatMessage> messages, Consumer<String> tokenConsumer) {
+            if (!messages.isEmpty() && messages.get(0).role() == ChatMessage.Role.SYSTEM) {
+                lastSystemPromptSent = messages.get(0).content();
+            }
             String last = messages.get(messages.size() - 1).content();
             String reply = "[" + modelName + "] Echo: " + last;
             tokenConsumer.accept(reply);
             return reply;
+        }
+
+        @Override
+        public void unloadModel(String modelName) {
+            unloadedModels.add(modelName);
         }
     }
 }

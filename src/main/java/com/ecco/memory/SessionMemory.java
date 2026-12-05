@@ -24,7 +24,8 @@ public class SessionMemory {
     private static final int MESSAGE_OVERHEAD_TOKENS = 4;
 
     private ChatMessage systemPrompt;
-    private final int maxTokens;
+    private String pinnedContext = "";
+    private int maxTokens;
     private final int maxMessages;
     private final Deque<ChatMessage> messages = new ArrayDeque<>();
     private int currentTokens;
@@ -47,11 +48,28 @@ public class SessionMemory {
     }
 
     public void setSystemPrompt(String systemPromptText) {
-        int previousTokens = systemPrompt == null ? 0 : estimateTokens(systemPrompt);
+        int previousTokens = pinnedSystemTokens();
         this.systemPrompt = (systemPromptText == null || systemPromptText.isBlank())
                 ? null
                 : ChatMessage.of(Role.SYSTEM, systemPromptText.trim());
-        int updatedTokens = systemPrompt == null ? 0 : estimateTokens(systemPrompt);
+        int updatedTokens = pinnedSystemTokens();
+        this.currentTokens = Math.max(0, this.currentTokens - previousTokens + updatedTokens);
+        trimToBudget();
+    }
+
+    public String pinnedContext() {
+        return pinnedContext;
+    }
+
+    /**
+     * Attaches extra pinned context (such as loaded context files or examined
+     * file excerpts) alongside the base system prompt, accounting for its
+     * estimated tokens in the active memory budget.
+     */
+    public void setPinnedContext(String contextText) {
+        int previousTokens = pinnedSystemTokens();
+        this.pinnedContext = (contextText == null || contextText.isBlank()) ? "" : contextText.trim();
+        int updatedTokens = pinnedSystemTokens();
         this.currentTokens = Math.max(0, this.currentTokens - previousTokens + updatedTokens);
         trimToBudget();
     }
@@ -76,17 +94,19 @@ public class SessionMemory {
     public void clear() {
         messages.clear();
         evictedCount = 0;
-        currentTokens = systemPrompt == null ? 0 : estimateTokens(systemPrompt);
+        currentTokens = pinnedSystemTokens();
     }
 
     /**
      * Returns the ordered list of messages to send to the model, starting with
-     * the pinned system prompt (if configured) followed by active session messages.
+     * the pinned system prompt + active context/files (if configured) followed
+     * by active session messages.
      */
     public List<ChatMessage> getContextMessages() {
-        List<ChatMessage> context = new ArrayList<>(messages.size() + (systemPrompt != null ? 1 : 0));
-        if (systemPrompt != null) {
-            context.add(systemPrompt);
+        ChatMessage effectiveSystem = buildEffectiveSystemMessage();
+        List<ChatMessage> context = new ArrayList<>(messages.size() + (effectiveSystem != null ? 1 : 0));
+        if (effectiveSystem != null) {
+            context.add(effectiveSystem);
         }
         context.addAll(messages);
         return List.copyOf(context);
@@ -115,6 +135,22 @@ public class SessionMemory {
         return maxTokens;
     }
 
+    public int remainingTokens() {
+        return Math.max(0, maxTokens - currentTokens);
+    }
+
+    public int remainingPercent() {
+        return (int) Math.max(0, Math.min(100, Math.round((remainingTokens() * 100.0) / maxTokens)));
+    }
+
+    public void setMaxTokens(int maxTokens) {
+        if (maxTokens <= 0) {
+            throw new IllegalArgumentException("maxTokens must be positive");
+        }
+        this.maxTokens = maxTokens;
+        trimToBudget();
+    }
+
     public int evictedCount() {
         return evictedCount;
     }
@@ -122,6 +158,25 @@ public class SessionMemory {
     public static int estimateTokens(ChatMessage message) {
         int contentChars = message.content().length();
         return Math.max(1, (contentChars + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN) + MESSAGE_OVERHEAD_TOKENS;
+    }
+
+    private ChatMessage buildEffectiveSystemMessage() {
+        String base = systemPrompt == null ? "" : systemPrompt.content();
+        if (base.isEmpty() && pinnedContext.isEmpty()) {
+            return null;
+        }
+        if (pinnedContext.isEmpty()) {
+            return systemPrompt;
+        }
+        if (base.isEmpty()) {
+            return ChatMessage.of(Role.SYSTEM, pinnedContext);
+        }
+        return ChatMessage.of(Role.SYSTEM, base + "\n\n" + pinnedContext);
+    }
+
+    private int pinnedSystemTokens() {
+        ChatMessage effective = buildEffectiveSystemMessage();
+        return effective == null ? 0 : estimateTokens(effective);
     }
 
     private void trimToBudget() {

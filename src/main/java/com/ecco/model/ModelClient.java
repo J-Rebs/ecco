@@ -67,4 +67,41 @@ public interface ModelClient {
      * {@code tokenConsumer}, returning the complete assistant reply.
      */
     String chat(String modelName, List<ChatMessage> messages, Consumer<String> tokenConsumer) throws IOException;
+
+    /**
+     * Sends conversation messages to the model with cooperative cancellation
+     * support so a streaming reply can be interrupted mid-response.
+     */
+    default String chat(
+            String modelName,
+            List<ChatMessage> messages,
+            Consumer<String> tokenConsumer,
+            CancellationToken cancellationToken) throws IOException {
+        return chat(modelName, messages, tokenConsumer);
+    }
+
+    /**
+     * Releases the given model from local memory if supported by the backend.
+     * Remote or stateless providers can leave this as a no-op.
+     */
+    default void unloadModel(String modelName) throws IOException {
+        // Default no-op for providers that do not manage local model memory.
+    }
+
+    /**
+     * Returns a concise description of any active runtime tuning profile for
+     * {@code modelName}, or an empty string if none applies.
+     */
+    default String tuningDescription(String modelName) {
+        return "";
+    }
+
+    /**
+     * Optional token-budget hint for {@code SessionMemory} aligned with this
+     * backend's active context window for {@code modelName}, or {@code -1} if
+     * the backend has no preference.
+     */
+    default int recommendedMaxMemoryTokens(String modelName) {
+        return -1;
+    }
 }

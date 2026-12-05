@@ -1,5 +1,7 @@
 package com.ecco.model;
 
+import com.ecco.model.profile.ModelInferenceOptions;
+
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -29,11 +31,18 @@ public final class ModelClientFactory {
         ModelClient build(String host, String apiKey);
     }
 
-    private static final Map<String, ProviderBuilder> REGISTRY = new LinkedHashMap<>();
+    @FunctionalInterface
+    private interface InternalProviderBuilder {
+        ModelClient build(String host, String apiKey, ModelInferenceOptions inferenceOverrides);
+    }
+
+    private static final Map<String, InternalProviderBuilder> REGISTRY = new LinkedHashMap<>();
 
     static {
-        REGISTRY.put(PROVIDER_OLLAMA, (host, apiKey) -> new OllamaModelClient(host));
-        REGISTRY.put(PROVIDER_OPENAI_COMPATIBLE, OpenAiCompatibleModelClient::new);
+        REGISTRY.put(PROVIDER_OLLAMA, (host, apiKey, inferenceOverrides) ->
+                new OllamaModelClient(host, inferenceOverrides));
+        REGISTRY.put(PROVIDER_OPENAI_COMPATIBLE, (host, apiKey, inferenceOverrides) ->
+                new OpenAiCompatibleModelClient(host, apiKey));
     }
 
     private ModelClientFactory() {
@@ -42,19 +51,34 @@ public final class ModelClientFactory {
     public static void register(String providerName, ProviderBuilder builder) {
         Objects.requireNonNull(providerName, "providerName must not be null");
         Objects.requireNonNull(builder, "builder must not be null");
-        REGISTRY.put(providerName.trim().toLowerCase(), builder);
+        REGISTRY.put(providerName.trim().toLowerCase(), (host, apiKey, opts) -> builder.build(host, apiKey));
     }
 
     public static ModelClient create(String providerName, String host, String apiKey) {
+        return create(providerName, host, apiKey, ModelInferenceOptions.empty());
+    }
+
+    public static ModelClient create(String providerName, String host, String apiKey, Integer numCtx) {
+        ModelInferenceOptions overrides = numCtx == null
+                ? ModelInferenceOptions.empty()
+                : new ModelInferenceOptions(numCtx, null, null, null, null, null, null);
+        return create(providerName, host, apiKey, overrides);
+    }
+
+    public static ModelClient create(
+            String providerName,
+            String host,
+            String apiKey,
+            ModelInferenceOptions inferenceOverrides) {
         String key = normalizeProvider(providerName);
-        ProviderBuilder builder = REGISTRY.get(key);
+        InternalProviderBuilder builder = REGISTRY.get(key);
         if (builder == null) {
             throw new IllegalArgumentException(
                     "Unknown provider '" + providerName + "'. Supported providers: "
                             + String.join(", ", supportedProviders()));
         }
         String resolvedHost = (host == null || host.isBlank()) ? defaultHostFor(key) : host.trim();
-        return builder.build(resolvedHost, apiKey);
+        return builder.build(resolvedHost, apiKey, inferenceOverrides);
     }
 
     public static String defaultHostFor(String providerName) {

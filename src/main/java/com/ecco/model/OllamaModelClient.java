@@ -1,5 +1,10 @@
 package com.ecco.model;
 
+import com.ecco.model.profile.DefaultModelProfile;
+import com.ecco.model.profile.HardwareProfile;
+import com.ecco.model.profile.ModelInferenceOptions;
+import com.ecco.model.profile.ModelProfile;
+import com.ecco.model.profile.ModelProfileRegistry;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -19,6 +24,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
 /**
@@ -29,27 +37,74 @@ import java.util.function.Consumer;
  */
 public class OllamaModelClient implements ModelClient {
 
+    public static final int DEFAULT_NUM_CTX = DefaultModelProfile.DEFAULT_NUM_CTX;
+
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration TAGS_TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration UNLOAD_TIMEOUT = Duration.ofSeconds(5);
 
     private final String baseUrl;
     private final HttpClient httpClient;
+    private final ModelProfileRegistry profileRegistry;
+    private final HardwareProfile hardwareProfile;
+    private final ModelInferenceOptions userOverrides;
     private final Gson gson = new Gson();
 
     public OllamaModelClient(String baseUrl) {
-        this(baseUrl, HttpClient.newBuilder()
-                .connectTimeout(CONNECT_TIMEOUT)
-                .build());
+        this(baseUrl, ModelInferenceOptions.empty());
+    }
+
+    public OllamaModelClient(String baseUrl, int numCtx) {
+        this(baseUrl, new ModelInferenceOptions(numCtx, null, null, null, null, null, null));
+    }
+
+    public OllamaModelClient(String baseUrl, ModelInferenceOptions userOverrides) {
+        this(
+                baseUrl,
+                HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(),
+                new ModelProfileRegistry(),
+                HardwareProfile.detect(),
+                userOverrides);
     }
 
     public OllamaModelClient(String baseUrl, HttpClient httpClient) {
+        this(baseUrl, httpClient, new ModelProfileRegistry(), HardwareProfile.detect(), ModelInferenceOptions.empty());
+    }
+
+    public OllamaModelClient(
+            String baseUrl,
+            HttpClient httpClient,
+            ModelProfileRegistry profileRegistry,
+            HardwareProfile hardwareProfile,
+            ModelInferenceOptions userOverrides) {
         Objects.requireNonNull(baseUrl, "baseUrl must not be null");
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
+        this.profileRegistry = Objects.requireNonNull(profileRegistry, "profileRegistry must not be null");
+        this.hardwareProfile = Objects.requireNonNull(hardwareProfile, "hardwareProfile must not be null");
+        this.userOverrides = userOverrides == null ? ModelInferenceOptions.empty() : userOverrides;
     }
 
     public String baseUrl() {
         return baseUrl;
+    }
+
+    public ModelInferenceOptions resolveOptions(String modelName) {
+        ModelProfile profile = profileRegistry.resolve(modelName);
+        return profile.inferenceOptions(hardwareProfile).withOverrides(userOverrides);
+    }
+
+    @Override
+    public String tuningDescription(String modelName) {
+        ModelProfile profile = profileRegistry.resolve(modelName);
+        ModelInferenceOptions resolved = resolveOptions(modelName);
+        return profile.describe(hardwareProfile, resolved);
+    }
+
+    @Override
+    public int recommendedMaxMemoryTokens(String modelName) {
+        ModelProfile profile = profileRegistry.resolve(modelName);
+        return profile.recommendedMaxMemoryTokens(resolveOptions(modelName));
     }
 
     @Override
@@ -167,9 +222,53 @@ public class OllamaModelClient implements ModelClient {
     @Override
     public String chat(String modelName, List<ChatMessage> messages, Consumer<String> tokenConsumer)
             throws IOException {
+        return chat(modelName, messages, tokenConsumer, CancellationToken.none());
+    }
+
+    @Override
+    public String chat(
+            String modelName,
+            List<ChatMessage> messages,
+            Consumer<String> tokenConsumer,
+            CancellationToken cancellationToken)
+            throws IOException {
+        CancellationToken token = cancellationToken == null ? CancellationToken.none() : cancellationToken;
+        if (token.isCancelled()) {
+            return "";
+        }
+
+        ModelInferenceOptions resolvedOptions = resolveOptions(modelName);
+
         JsonObject payload = new JsonObject();
         payload.addProperty("model", modelName);
         payload.addProperty("stream", true);
+
+        if (resolvedOptions.keepAlive() != null && !resolvedOptions.keepAlive().isBlank()) {
+            payload.addProperty("keep_alive", resolvedOptions.keepAlive());
+        }
+
+        if (resolvedOptions.hasOptionsObjectFields()) {
+            JsonObject options = new JsonObject();
+            if (resolvedOptions.numCtx() != null) {
+                options.addProperty("num_ctx", resolvedOptions.numCtx());
+            }
+            if (resolvedOptions.numGpu() != null) {
+                options.addProperty("num_gpu", resolvedOptions.numGpu());
+            }
+            if (resolvedOptions.numThread() != null) {
+                options.addProperty("num_thread", resolvedOptions.numThread());
+            }
+            if (resolvedOptions.numBatch() != null) {
+                options.addProperty("num_batch", resolvedOptions.numBatch());
+            }
+            if (resolvedOptions.lowVram() != null) {
+                options.addProperty("low_vram", resolvedOptions.lowVram());
+            }
+            if (resolvedOptions.useMmap() != null) {
+                options.addProperty("use_mmap", resolvedOptions.useMmap());
+            }
+            payload.add("options", options);
+        }
 
         JsonArray messageArray = new JsonArray();
         for (ChatMessage msg : messages) {
@@ -186,17 +285,23 @@ public class OllamaModelClient implements ModelClient {
                 .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload), StandardCharsets.UTF_8))
                 .build();
 
-        HttpResponse<InputStream> response = send(request, HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response = sendCancellable(request, token);
+        if (response == null) {
+            return "";
+        }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             String errorBody = readAll(response.body());
             ensureSuccess(response.statusCode(), errorBody, "chat with model '" + modelName + "'");
         }
 
+        InputStream bodyStream = response.body();
+        token.onCancel(() -> closeQuietly(bodyStream));
+
         StringBuilder fullReply = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+                new InputStreamReader(bodyStream, StandardCharsets.UTF_8))) {
             String line;
-            while ((line = reader.readLine()) != null) {
+            while (!token.isCancelled() && (line = reader.readLine()) != null) {
                 if (line.isBlank()) {
                     continue;
                 }
@@ -207,10 +312,10 @@ public class OllamaModelClient implements ModelClient {
                 if (chunk.has("message") && chunk.get("message").isJsonObject()) {
                     JsonObject msg = chunk.getAsJsonObject("message");
                     if (msg.has("content") && !msg.get("content").isJsonNull()) {
-                        String token = msg.get("content").getAsString();
-                        fullReply.append(token);
-                        if (tokenConsumer != null && !token.isEmpty()) {
-                            tokenConsumer.accept(token);
+                        String piece = msg.get("content").getAsString();
+                        fullReply.append(piece);
+                        if (tokenConsumer != null && !piece.isEmpty()) {
+                            tokenConsumer.accept(piece);
                         }
                     }
                 }
@@ -218,13 +323,77 @@ public class OllamaModelClient implements ModelClient {
                     break;
                 }
             }
+        } catch (IOException e) {
+            if (token.isCancelled()) {
+                return fullReply.toString();
+            }
+            throw e;
         }
         return fullReply.toString();
+    }
+
+    @Override
+    public void unloadModel(String modelName) throws IOException {
+        if (modelName == null || modelName.isBlank()) {
+            return;
+        }
+        JsonObject payload = new JsonObject();
+        payload.addProperty("model", modelName);
+        payload.add("messages", new JsonArray());
+        payload.addProperty("stream", false);
+        payload.addProperty("keep_alive", 0);
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/api/chat"))
+                .timeout(UNLOAD_TIMEOUT)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload), StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<Void> response = send(request, HttpResponse.BodyHandlers.discarding());
+        if (response.statusCode() != 404 && (response.statusCode() < 200 || response.statusCode() >= 300)) {
+            throw new IOException("Failed to unload model '" + modelName + "' (HTTP " + response.statusCode() + ")");
+        }
     }
 
     static String normalizeModelName(String modelName) {
         String trimmed = modelName.trim();
         return trimmed.contains(":") ? trimmed : trimmed + ":latest";
+    }
+
+    private HttpResponse<InputStream> sendCancellable(HttpRequest request, CancellationToken token)
+            throws IOException {
+        CompletableFuture<HttpResponse<InputStream>> future =
+                httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+        token.onCancel(() -> future.cancel(true));
+        try {
+            return future.get();
+        } catch (CancellationException e) {
+            return null;
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            if (token.isCancelled()) {
+                return null;
+            }
+            Thread.currentThread().interrupt();
+            throw new IOException("HTTP request interrupted", e);
+        } catch (ExecutionException e) {
+            if (token.isCancelled()) {
+                return null;
+            }
+            if (e.getCause() instanceof IOException ioe) {
+                throw ioe;
+            }
+            throw new IOException("HTTP request failed: " + e.getCause(), e.getCause());
+        }
+    }
+
+    private static void closeQuietly(InputStream in) {
+        try {
+            in.close();
+        } catch (IOException ignored) {
+            // Stream closed during cancellation.
+        }
     }
 
     private <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> bodyHandler)

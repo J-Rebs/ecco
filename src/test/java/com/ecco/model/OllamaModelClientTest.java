@@ -2,6 +2,11 @@ package com.ecco.model;
 
 import com.ecco.model.ChatMessage.Role;
 import com.ecco.model.ModelClient.PullProgress;
+import com.ecco.model.profile.HardwareProfile;
+import com.ecco.model.profile.ModelInferenceOptions;
+import com.ecco.model.profile.ModelProfileRegistry;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,18 +15,26 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OllamaModelClientTest {
 
+    private static final HardwareProfile MAC_M2_8GB =
+            new HardwareProfile(8L * HardwareProfile.BYTES_PER_GIB, 8, true);
+
     private HttpServer server;
+    private String baseUrl;
     private OllamaModelClient client;
+    private final AtomicReference<String> lastChatRequestBody = new AtomicReference<>();
 
     @BeforeEach
     void setUp() throws IOException {
@@ -42,6 +55,7 @@ class OllamaModelClientTest {
         });
 
         server.createContext("/api/chat", exchange -> {
+            lastChatRequestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             String body = """
                     {"message":{"role":"assistant","content":"Hello "},"done":false}
                     {"message":{"role":"assistant","content":"from Mistral!"},"done":false}
@@ -51,8 +65,13 @@ class OllamaModelClientTest {
         });
 
         server.start();
-        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
-        client = new OllamaModelClient(baseUrl);
+        baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        client = new OllamaModelClient(
+                baseUrl,
+                HttpClient.newHttpClient(),
+                new ModelProfileRegistry(),
+                MAC_M2_8GB,
+                ModelInferenceOptions.empty());
     }
 
     @AfterEach
@@ -90,6 +109,70 @@ class OllamaModelClientTest {
 
         assertEquals("Hello from Mistral!", reply);
         assertEquals(List.of("Hello ", "from Mistral!"), tokens);
+
+        JsonObject sentPayload = JsonParser.parseString(lastChatRequestBody.get()).getAsJsonObject();
+        assertEquals("2m", sentPayload.get("keep_alive").getAsString());
+        JsonObject options = sentPayload.getAsJsonObject("options");
+        assertEquals(2048, options.get("num_ctx").getAsInt());
+        assertEquals(0, options.get("num_gpu").getAsInt());
+        assertEquals(4, options.get("num_thread").getAsInt());
+        assertEquals(128, options.get("num_batch").getAsInt());
+        assertTrue(options.get("low_vram").getAsBoolean());
+        assertTrue(options.get("use_mmap").getAsBoolean());
+    }
+
+    @Test
+    void appliesFallbackProfileForNonMistralAndRespectsUserOverrides() throws IOException {
+        client.chat("gemma3:1b", List.of(ChatMessage.of(Role.USER, "Hi")), null);
+        JsonObject gemmaOptions = JsonParser.parseString(lastChatRequestBody.get())
+                .getAsJsonObject()
+                .getAsJsonObject("options");
+        assertEquals(2048, gemmaOptions.get("num_ctx").getAsInt());
+        assertFalse(gemmaOptions.has("num_gpu"));
+
+        OllamaModelClient customClient = new OllamaModelClient(
+                baseUrl,
+                HttpClient.newHttpClient(),
+                new ModelProfileRegistry(),
+                MAC_M2_8GB,
+                new ModelInferenceOptions(1024, 6, 3, null, null, null, null));
+        customClient.chat("ministral-3:3b", List.of(ChatMessage.of(Role.USER, "Hi")), null);
+
+        JsonObject customOptions = JsonParser.parseString(lastChatRequestBody.get())
+                .getAsJsonObject()
+                .getAsJsonObject("options");
+        assertEquals(1024, customOptions.get("num_ctx").getAsInt());
+        assertEquals(6, customOptions.get("num_gpu").getAsInt());
+        assertEquals(3, customOptions.get("num_thread").getAsInt());
+        assertEquals(128, customOptions.get("num_batch").getAsInt());
+
+        assertThrows(IllegalArgumentException.class, () -> new OllamaModelClient(baseUrl, 0));
+        assertThrows(IllegalArgumentException.class, () -> new OllamaModelClient(baseUrl, -512));
+    }
+
+    @Test
+    void unloadsModelWithKeepAliveZero() throws IOException {
+        client.unloadModel("ministral-3:3b");
+
+        JsonObject sentPayload = JsonParser.parseString(lastChatRequestBody.get()).getAsJsonObject();
+        assertEquals("ministral-3:3b", sentPayload.get("model").getAsString());
+        assertEquals(0, sentPayload.get("keep_alive").getAsInt());
+        assertEquals(0, sentPayload.getAsJsonArray("messages").size());
+    }
+
+    @Test
+    void stopsStreamingMidReplyWhenCancelledAndReturnsPartialText() throws IOException {
+        CancellationToken cancellation = new CancellationToken();
+        List<String> tokens = new ArrayList<>();
+
+        String partial = client.chat("mistral", List.of(ChatMessage.of(Role.USER, "Hi")), piece -> {
+            tokens.add(piece);
+            cancellation.cancel();
+        }, cancellation);
+
+        assertTrue(cancellation.isCancelled());
+        assertEquals("Hello ", partial);
+        assertEquals(List.of("Hello "), tokens);
     }
 
     private static void sendResponse(com.sun.net.httpserver.HttpExchange exchange, int status, String body)

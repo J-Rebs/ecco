@@ -19,6 +19,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
 /**
@@ -139,6 +142,21 @@ public class OpenAiCompatibleModelClient implements ModelClient {
     @Override
     public String chat(String modelName, List<ChatMessage> messages, Consumer<String> tokenConsumer)
             throws IOException {
+        return chat(modelName, messages, tokenConsumer, CancellationToken.none());
+    }
+
+    @Override
+    public String chat(
+            String modelName,
+            List<ChatMessage> messages,
+            Consumer<String> tokenConsumer,
+            CancellationToken cancellationToken)
+            throws IOException {
+        CancellationToken token = cancellationToken == null ? CancellationToken.none() : cancellationToken;
+        if (token.isCancelled()) {
+            return "";
+        }
+
         JsonObject payload = new JsonObject();
         payload.addProperty("model", modelName);
         payload.addProperty("stream", true);
@@ -157,17 +175,23 @@ public class OpenAiCompatibleModelClient implements ModelClient {
                 .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload), StandardCharsets.UTF_8))
                 .build();
 
-        HttpResponse<InputStream> response = send(request, HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response = sendCancellable(request, token);
+        if (response == null) {
+            return "";
+        }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             String errorBody = readAll(response.body());
             ensureSuccess(response.statusCode(), errorBody, "chat with model '" + modelName + "'");
         }
 
+        InputStream bodyStream = response.body();
+        token.onCancel(() -> closeQuietly(bodyStream));
+
         StringBuilder fullReply = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+                new InputStreamReader(bodyStream, StandardCharsets.UTF_8))) {
             String line;
-            while ((line = reader.readLine()) != null) {
+            while (!token.isCancelled() && (line = reader.readLine()) != null) {
                 if (line.isBlank() || !line.startsWith("data:")) {
                     continue;
                 }
@@ -186,16 +210,21 @@ public class OpenAiCompatibleModelClient implements ModelClient {
                         if (first.has("delta") && first.get("delta").isJsonObject()) {
                             JsonObject delta = first.getAsJsonObject("delta");
                             if (delta.has("content") && !delta.get("content").isJsonNull()) {
-                                String token = delta.get("content").getAsString();
-                                fullReply.append(token);
-                                if (tokenConsumer != null && !token.isEmpty()) {
-                                    tokenConsumer.accept(token);
+                                String piece = delta.get("content").getAsString();
+                                fullReply.append(piece);
+                                if (tokenConsumer != null && !piece.isEmpty()) {
+                                    tokenConsumer.accept(piece);
                                 }
                             }
                         }
                     }
                 }
             }
+        } catch (IOException e) {
+            if (token.isCancelled()) {
+                return fullReply.toString();
+            }
+            throw e;
         }
         return fullReply.toString();
     }
@@ -206,6 +235,41 @@ public class OpenAiCompatibleModelClient implements ModelClient {
             builder.header("Authorization", "Bearer " + apiKey);
         }
         return builder;
+    }
+
+    private HttpResponse<InputStream> sendCancellable(HttpRequest request, CancellationToken token)
+            throws IOException {
+        CompletableFuture<HttpResponse<InputStream>> future =
+                httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+        token.onCancel(() -> future.cancel(true));
+        try {
+            return future.get();
+        } catch (CancellationException e) {
+            return null;
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            if (token.isCancelled()) {
+                return null;
+            }
+            Thread.currentThread().interrupt();
+            throw new IOException("HTTP request interrupted", e);
+        } catch (ExecutionException e) {
+            if (token.isCancelled()) {
+                return null;
+            }
+            if (e.getCause() instanceof IOException ioe) {
+                throw ioe;
+            }
+            throw new IOException("HTTP request failed: " + e.getCause(), e.getCause());
+        }
+    }
+
+    private static void closeQuietly(InputStream in) {
+        try {
+            in.close();
+        } catch (IOException ignored) {
+            // Stream closed during cancellation.
+        }
     }
 
     private <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> bodyHandler)

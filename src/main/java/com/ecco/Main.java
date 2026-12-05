@@ -1,13 +1,19 @@
 package com.ecco;
 
+import com.ecco.context.ContextFileStore;
+import com.ecco.context.FileInspector;
 import com.ecco.model.ModelClient;
 import com.ecco.model.ModelClientFactory;
+import com.ecco.runtime.LocalRuntime;
+import com.ecco.runtime.OllamaLocalRuntime;
 import com.ecco.storage.PlainTextSessionStore;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 
@@ -38,7 +44,11 @@ public final class Main {
 
         ModelClient modelClient;
         try {
-            modelClient = ModelClientFactory.create(config.provider(), config.host(), config.apiKey());
+            modelClient = ModelClientFactory.create(
+                    config.provider(),
+                    config.host(),
+                    config.apiKey(),
+                    config.inferenceOverrides());
         } catch (IllegalArgumentException e) {
             System.err.println("Error: " + e.getMessage());
             System.exit(1);
@@ -48,34 +58,75 @@ public final class Main {
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         PrintWriter out = new PrintWriter(System.out, true, StandardCharsets.UTF_8);
 
-        try {
-            Path storageDir = resolveStorageDir(config, in, out);
-            if (storageDir == null) {
-                return;
-            }
-            config = config.withStorageDir(storageDir);
+        Path storageDir = config.resolvedStorageDir();
+        config = config.withStorageDir(storageDir);
 
+        LocalRuntime localRuntime = config.autoStartRuntime()
+                && ModelClientFactory.PROVIDER_OLLAMA.equalsIgnoreCase(modelClient.providerName())
+                ? new OllamaLocalRuntime(storageDir.resolve("ollama.log"))
+                : null;
+
+        try {
             PlainTextSessionStore store = new PlainTextSessionStore(storageDir);
-            ChatCli cli = new ChatCli(config, modelClient, store, in, out);
+            ContextFileStore contextStore = new ContextFileStore(storageDir);
+            ChatCli cli = new ChatCli(
+                    config,
+                    modelClient,
+                    store,
+                    contextStore,
+                    new FileInspector(),
+                    localRuntime,
+                    in,
+                    out);
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                try {
+                    modelClient.unloadModel(cli.activeModel());
+                } catch (IOException ignored) {
+                    // Best-effort memory release on Ctrl+C / SIGTERM.
+                }
+                if (localRuntime != null) {
+                    localRuntime.close();
+                }
+            }, "ecco-shutdown"));
+            installSigIntHandler(() -> {
+                if (!cli.interruptActiveRequest()) {
+                    // Idle at prompt: exit cleanly via shutdown hook.
+                    System.exit(130);
+                }
+            });
             cli.run();
         } catch (IOException e) {
             System.err.println("Fatal I/O error: " + e.getMessage());
+            if (localRuntime != null) {
+                localRuntime.close();
+            }
             System.exit(1);
         }
     }
 
-    private static Path resolveStorageDir(CliConfig config, BufferedReader in, PrintWriter out) throws IOException {
-        if (config.optionalStorageDir().isPresent()) {
-            return config.optionalStorageDir().get();
+    /**
+     * Hooks POSIX {@code SIGINT} (Ctrl+C) reflectively via {@code sun.misc.Signal}
+     * so pressing Ctrl+C during a streaming response interrupts only that reply
+     * without killing Ecco. Falls back silently on JVMs without {@code sun.misc.Signal}.
+     */
+    private static void installSigIntHandler(Runnable onSigInt) {
+        try {
+            Class<?> signalClass = Class.forName("sun.misc.Signal");
+            Class<?> handlerClass = Class.forName("sun.misc.SignalHandler");
+            Object sigInt = signalClass.getConstructor(String.class).newInstance("INT");
+            Object proxyHandler = Proxy.newProxyInstance(
+                    handlerClass.getClassLoader(),
+                    new Class<?>[]{handlerClass},
+                    (proxy, method, args) -> {
+                        if ("handle".equals(method.getName())) {
+                            onSigInt.run();
+                        }
+                        return null;
+                    });
+            Method handleMethod = signalClass.getMethod("handle", signalClass, handlerClass);
+            handleMethod.invoke(null, sigInt, proxyHandler);
+        } catch (ReflectiveOperationException | SecurityException ignored) {
+            // Standard JVM Ctrl+C exit behavior remains intact.
         }
-
-        out.print("Enter folder for plain-text chat storage [" + CliConfig.DEFAULT_STORAGE_DIR + "]: ");
-        out.flush();
-        String input = in.readLine();
-        if (input == null) {
-            return null;
-        }
-        String chosen = input.isBlank() ? CliConfig.DEFAULT_STORAGE_DIR : input.trim();
-        return CliConfig.expandPath(chosen);
     }
 }

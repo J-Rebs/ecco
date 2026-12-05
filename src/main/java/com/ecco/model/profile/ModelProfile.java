@@ -1,0 +1,50 @@
+package com.ecco.model.profile;
+
+/**
+ * Strategy interface encapsulating model-family-specific local runtime tuning.
+ *
+ * <p>To optimize Ecco for another local model family in the future (for example,
+ * Gemma, Llama, or Qwen), implement this interface and register it in
+ * {@link ModelProfileRegistry}. No changes are needed in the CLI loop,
+ * session memory, or plain-text storage.
+ */
+public interface ModelProfile {
+
+    /**
+     * Short identifier for this profile (e.g., {@code "mistral-local"}, {@code "default"}).
+     */
+    String profileName();
+
+    /**
+     * Returns true if this profile should tune requests for the given model name.
+     */
+    boolean matches(String modelName);
+
+    /**
+     * Default model tag recommended by this profile when no model is specified.
+     */
+    String recommendedModel();
+
+    /**
+     * Computes hardware-aware inference options for this model family.
+     */
+    ModelInferenceOptions inferenceOptions(HardwareProfile hardware);
+
+    /**
+     * Recommended session-memory token budget that stays comfortably inside
+     * {@code options.numCtx()}, reserving headroom for the model's reply so the
+     * backend does not silently truncate the prompt.
+     */
+    default int recommendedMaxMemoryTokens(ModelInferenceOptions options) {
+        int ctx = options.numCtx() != null ? options.numCtx() : 2048;
+        int replyReserve = Math.min(512, ctx / 4);
+        return Math.max(256, ctx - replyReserve);
+    }
+
+    /**
+     * Concise human-readable description of the active tuning for display in the CLI.
+     */
+    default String describe(HardwareProfile hardware, ModelInferenceOptions resolvedOptions) {
+        return profileName() + " [" + resolvedOptions.summary() + "]";
+    }
+}
