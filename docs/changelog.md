@@ -4,6 +4,14 @@ A concise log of architectural changes and local-inference experiments as Ecco e
 
 ## 2026-12-05 — 100%-Local 3-Tier Context, Permissioned Tools, Automatic Think Relay, & Progress Visualizer
 
+### OSRM + Open-Meteo Route/Corridor Planner (`route_weather`) & Smarter Fetch/News Tools
+- **Eliminated 3B spatial/direction hallucinations with `RouteWeatherTool` (`route_weather`, `ToolCategory.NAVIGATION`)**:
+  - Small local models store city/highway co-occurrences (`I-40` ↔ `Amarillo`, `I-80` ↔ `Reno/Sacramento`) rather than a 2D map, causing backwards directions (`I-40 E` to go west!) and dangerous winter passes (Donner Pass in January).
+  - Built zero-key `route_weather` combining **OpenStreetMap OSRM** (exact driving miles, hours, spherical compass bearings like `San Francisco is WEST of Albuquerque`, and ordered highway shields `I-40 W → CA-58 W → I-5 NW → I-580 W`, plus optional `via` detour comparisons) with **5-checkpoint Open-Meteo** sampling along the route polyline for road elevation (ft), live weather, and historical monthly snowfall/freezing nights (`[HIGH ELEVATION / SNOW-ICE WATCH]`).
+- **Upgraded `FetchUrlTool` ("Smarter Curler" v2) & `WebSearchTool` (`source="news"`)**:
+  - Added `focus` keyword windowing ("grep for web pages" so long articles return matching middle paragraphs instead of just top boilerplate), native **RSS 2.0 / Atom XML feed parsing**, pretty JSON compaction, and `include_links="true"` link discovery to `fetch_url` (while steering `RunCommandTool` away from raw shell `curl` URL-guessing).
+  - Added zero-key **Google News RSS (`source="news"`)** and optional `$ECCO_BRAVE_API_KEY` support to `web_search`.
+
 ### Stage-Aware Inference Pipeline Visualizer (`SEND → LOAD → PROCESS → WRITE`)
 - **Refined the local LLM mental model & live progress visualization (`InferenceObserver` + `ProgressVisualizer`)**:
   - Locally over loopback (`127.0.0.1:11434`), passing JSON bytes takes `<1 ms`, whereas pre-reply latency actually splits into **cold weight loading** (SSD → RAM/Metal GPU) vs. **prompt processing / prefill** (building the KV attention cache).

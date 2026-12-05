@@ -7,8 +7,10 @@ package com.ecco.tools;
 public enum ToolCategory {
     /** Local project files, directories, and shallow code indexing. */
     WORKSPACE,
-    /** Open-source web search and clean URL text fetching. */
+    /** Open-source web search and clean URL/RSS text fetching. */
     WEB,
+    /** Driving routes, highway mileage, compass geometry, and corridor pass conditions. */
+    NAVIGATION,
     /** Live weather forecasts and historical seasonal/monthly climate data. */
     WEATHER,
     /** General terminal shell execution and custom command plugins. */

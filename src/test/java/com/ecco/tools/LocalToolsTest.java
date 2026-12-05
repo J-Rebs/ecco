@@ -177,13 +177,14 @@ class LocalToolsTest {
     void toolRouterClassifiesIntentSoNonCodeQueriesNeverSeeWorkspaceTools() {
         ToolRouter router = new ToolRouter();
 
-        // 1. Road-trip + January weather query -> WEB + WEATHER only (NO WORKSPACE!)
+        // 1. Road-trip + January weather query -> NAVIGATION + WEB + WEATHER only (NO WORKSPACE!)
         ToolRouter.RouteDecision roadTrip = router.route(
                 ToolRouter.Mode.SMART,
                 "moving back to san francisco, which route makes sense for early january balancing weather and web searches?",
                 false,
                 true,
                 List.of());
+        assertTrue(roadTrip.categories().contains(ToolCategory.NAVIGATION));
         assertTrue(roadTrip.categories().contains(ToolCategory.WEB));
         assertTrue(roadTrip.categories().contains(ToolCategory.WEATHER));
         assertFalse(roadTrip.categories().contains(ToolCategory.WORKSPACE));

@@ -296,6 +296,10 @@ public final class WeatherClimateTool implements Tool {
         return null;
     }
 
+    static String wmoDescription(int code) {
+        return describeWmoCode(code);
+    }
+
     private static String describeWmoCode(int code) {
         return switch (code) {
             case 0 -> "clear sky";

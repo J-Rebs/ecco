@@ -54,8 +54,8 @@ public final class RunCommandTool implements Tool {
 
     @Override
     public String description() {
-        return "Run a local shell command (such as curl to fetch web info, git status, or tests). "
-                + "Requires explicit user confirmation before executing.";
+        return "Run a local shell command (such as git status, mvn test, or local system checks — "
+                + "do NOT use raw curl when web_search, fetch_url, route_weather, or weather_climate apply).";
     }
 
     @Override

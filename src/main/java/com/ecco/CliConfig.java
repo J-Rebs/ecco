@@ -43,8 +43,9 @@ public record CliConfig(
             "You are Ecco, a concise, direct local command-line AI assistant. "
                     + "Reply in English unless asked otherwise. "
                     + "Only use workspace file tools when the user asks about local files or code; "
-                    + "use web_search, fetch_url, or weather_climate when live web, route, or weather/climate facts help; "
-                    + "never invent unseen file names, URLs, or geographic facts.";
+                    + "always use route_weather for driving routes/trips, weather_climate for weather, "
+                    + "and web_search/fetch_url for web or news facts; "
+                    + "never invent unseen file names, URLs, highway directions, or geographic facts.";
 
     public CliConfig {
         inferenceOverrides = inferenceOverrides == null ? ModelInferenceOptions.empty() : inferenceOverrides;

@@ -14,18 +14,26 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
 /**
- * Zero-API-key open-source search tool ({@code web_search}).
- *
- * <p>Uses official public JSON APIs (no fragile HTML scraping or CAPTCHA gates):
+ * Open-source search tool ({@code web_search}) designed to work <b>out-of-the-box
+ * with zero API keys</b> while automatically upgrading when self-hosted or API
+ * search backends are configured:
  * <ul>
- *   <li>If {@code $ECCO_SEARXNG_URL} is set, queries that SearXNG JSON instance.</li>
- *   <li>Otherwise queries <b>Wikipedia's official MediaWiki Search + REST Summary API</b>
- *       (great for geography, highways/routes, cities, science, law, history, and concepts),
- *       plus <b>Hacker News Algolia API</b> when {@code source="tech"}.</li>
+ *   <li>If {@code $ECCO_SEARXNG_URL} is set: queries that SearXNG JSON meta-search instance.</li>
+ *   <li>If {@code $ECCO_BRAVE_API_KEY} is set: queries Brave Search's general web JSON API.</li>
+ *   <li>Zero-key default backends (no CAPTCHAs, no brittle HTML scraping):
+ *     <ul>
+ *       <li>{@code source="general"}: <b>Wikipedia MediaWiki Search + REST Summary</b>
+ *           plus <b>Google News RSS</b> when live/current/news facts help.</li>
+ *       <li>{@code source="news"}: <b>Google News RSS XML</b> (live headlines, publishers,
+ *           advisories, road/weather news, current events).</li>
+ *       <li>{@code source="tech"}: <b>Hacker News Algolia API</b> (software/AI/engineering links).</li>
+ *     </ul>
+ *   </li>
  * </ul>
  */
 public final class WebSearchTool implements Tool {
@@ -37,8 +45,10 @@ public final class WebSearchTool implements Tool {
     private final HttpClient httpClient;
     private final String wikiApiBase;
     private final String wikiRestBase;
+    private final String newsRssBase;
     private final String hnApiBase;
     private final String searxngBase;
+    private final String braveApiKey;
 
     public WebSearchTool() {
         this(
@@ -46,8 +56,10 @@ public final class WebSearchTool implements Tool {
                         .connectTimeout(Duration.ofSeconds(5)).build(),
                 "https://en.wikipedia.org/w/api.php",
                 "https://en.wikipedia.org/api/rest_v1/page/summary/",
+                "https://news.google.com/rss/search",
                 "https://hn.algolia.com/api/v1/search",
-                System.getenv("ECCO_SEARXNG_URL"));
+                System.getenv("ECCO_SEARXNG_URL"),
+                System.getenv("ECCO_BRAVE_API_KEY"));
     }
 
     public WebSearchTool(
@@ -56,11 +68,24 @@ public final class WebSearchTool implements Tool {
             String wikiRestBase,
             String hnApiBase,
             String searxngBase) {
+        this(httpClient, wikiApiBase, wikiRestBase, "https://news.google.com/rss/search", hnApiBase, searxngBase, null);
+    }
+
+    public WebSearchTool(
+            HttpClient httpClient,
+            String wikiApiBase,
+            String wikiRestBase,
+            String newsRssBase,
+            String hnApiBase,
+            String searxngBase,
+            String braveApiKey) {
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
         this.wikiApiBase = Objects.requireNonNull(wikiApiBase, "wikiApiBase must not be null");
         this.wikiRestBase = Objects.requireNonNull(wikiRestBase, "wikiRestBase must not be null");
+        this.newsRssBase = Objects.requireNonNull(newsRssBase, "newsRssBase must not be null");
         this.hnApiBase = Objects.requireNonNull(hnApiBase, "hnApiBase must not be null");
         this.searxngBase = (searxngBase == null || searxngBase.isBlank()) ? null : searxngBase.trim();
+        this.braveApiKey = (braveApiKey == null || braveApiKey.isBlank()) ? null : braveApiKey.trim();
     }
 
     @Override
@@ -75,28 +100,36 @@ public final class WebSearchTool implements Tool {
 
     @Override
     public String description() {
-        return "Search open knowledge & web APIs (Wikipedia articles/geography/routes + Hacker News tech, "
-                + "or local SearXNG if $ECCO_SEARXNG_URL is configured). Use instead of raw curl for factual lookups.";
+        return "Search factual knowledge, live news/advisories, or tech links (`source`: 'general', 'news', or 'tech'). "
+                + "Uses SearXNG/Brave if configured, or zero-key Wikipedia + Live News RSS + Hacker News.";
     }
 
     @Override
     public String scopeAndLimits() {
-        String backend = searxngBase != null
-                ? "SearXNG (" + searxngBase + ") + Wikipedia"
-                : "Wikipedia official API + Hacker News Algolia (zero API key; encyclopedic & tech knowledge, "
-                + "not live commercial business listings or flight prices)";
-        return "Read-only search via " + backend + " (requires [y/N] approval, 10s timeout, top 4 results).";
+        String backend;
+        if (searxngBase != null) {
+            backend = "SearXNG (" + searxngBase + ") + Wikipedia/News RSS";
+        } else if (braveApiKey != null) {
+            backend = "Brave Web Search API + Wikipedia/News RSS";
+        } else {
+            backend = "Wikipedia API + Google News RSS (`source=news`) + HN Algolia (`source=tech`) — "
+                    + "zero API key; covers reference facts & live news headlines, not Yelp/commercial business directories";
+        }
+        return "Read-only search via " + backend + " (requires [y/N] approval, 10s timeout, top results capped).";
     }
 
     @Override
     public ToolDefinition definition() {
         JsonObject queryProp = new JsonObject();
         queryProp.addProperty("type", "string");
-        queryProp.addProperty("description", "Concise keyword search query (e.g. 'Interstate 40 Albuquerque California').");
+        queryProp.addProperty("description",
+                "Concise keyword search query (e.g. 'Interstate 40 winter road conditions Arizona' or 'Donner Pass snow').");
 
         JsonObject sourceProp = new JsonObject();
         sourceProp.addProperty("type", "string");
-        sourceProp.addProperty("description", "Optional source hint: 'general' (default Wikipedia/SearXNG) or 'tech' (adds Hacker News).");
+        sourceProp.addProperty("description",
+                "Optional search domain: 'general' (default: Wikipedia + live news fallback), "
+                        + "'news' (live Google News RSS headlines & advisories), or 'tech' (Hacker News dev/AI links).");
 
         JsonObject props = new JsonObject();
         props.add("query", queryProp);
@@ -116,151 +149,278 @@ public final class WebSearchTool implements Tool {
     public String describeAction(Map<String, String> arguments) {
         String q = arguments.getOrDefault("query", "").trim();
         String src = arguments.getOrDefault("source", "general").trim();
-        return "Web/knowledge search (`" + (src.isEmpty() ? "general" : src) + "`): \"" + q + "\"";
+        return "Web search (" + (src.isEmpty() ? "general" : src) + "): \"" + q + "\"";
     }
 
     @Override
     public String execute(Map<String, String> arguments) throws IOException {
         String query = arguments.getOrDefault("query", "").trim();
+        String source = arguments.getOrDefault("source", "general").trim().toLowerCase(Locale.ROOT);
         if (query.isEmpty()) {
             return "[error] Missing required argument: query";
         }
-        String source = arguments.getOrDefault("source", "general").trim().toLowerCase();
 
         try {
-            if (searxngBase != null) {
-                return querySearxng(query);
+            if ("news".equals(source)) {
+                String news = searchNewsRss(query, 5);
+                return news.isEmpty() ? "No live news RSS results found for: " + query : news;
             }
-            StringBuilder out = new StringBuilder();
-            out.append(queryWikipedia(query));
             if ("tech".equals(source)) {
-                String hn = queryHackerNews(query);
-                if (!hn.isEmpty()) {
-                    out.append("\n\n").append(hn);
+                return searchHackerNews(query);
+            }
+            if (searxngBase != null) {
+                String sx = searchSearxng(query);
+                if (!sx.isEmpty()) {
+                    return sx;
                 }
             }
-            return out.toString().stripTrailing();
+            if (braveApiKey != null) {
+                String brave = searchBrave(query);
+                if (!brave.isEmpty()) {
+                    return brave;
+                }
+            }
+
+            String wiki = searchWikipedia(query);
+            boolean wantsCurrentNews = looksLikeLiveOrNewsQuery(query);
+            if (wiki.isEmpty() || wantsCurrentNews) {
+                String news = searchNewsRss(query, wiki.isEmpty() ? 5 : 3);
+                if (!wiki.isEmpty() && !news.isEmpty()) {
+                    return wiki + "\n\n" + news;
+                }
+                if (!news.isEmpty()) {
+                    return news;
+                }
+            }
+            return wiki.isEmpty()
+                    ? "No search results found for: " + query
+                    : wiki;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return "[interrupted] Search cancelled.";
         }
     }
 
-    private String queryWikipedia(String query) throws IOException, InterruptedException {
-        String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
-        String url = wikiApiBase + "?action=query&list=search&srsearch=" + encoded + "&srlimit=4&format=json";
-        String body = getJson(url);
+    private static boolean looksLikeLiveOrNewsQuery(String query) {
+        String q = query.toLowerCase(Locale.ROOT);
+        return q.contains("news") || q.contains("latest") || q.contains("current")
+                || q.contains("today") || q.contains("advisory") || q.contains("closure")
+                || q.contains("closures") || q.contains("conditions") || q.contains("2025") || q.contains("2026");
+    }
 
-        JsonObject root = JsonParser.parseString(body).getAsJsonObject();
-        JsonArray results = root.has("query") && root.getAsJsonObject("query").has("search")
-                ? root.getAsJsonObject("query").getAsJsonArray("search")
-                : new JsonArray();
-
-        if (results.isEmpty()) {
-            return "No Wikipedia results found for '" + query + "'.";
+    private String searchSearxng(String query) throws IOException, InterruptedException {
+        String base = searxngBase.endsWith("/") ? searxngBase.substring(0, searxngBase.length() - 1) : searxngBase;
+        String url = base + "/search?q=" + encode(query) + "&format=json";
+        String body = httpGet(url, null);
+        if (body == null) {
+            return "";
         }
-
-        StringBuilder sb = new StringBuilder("Search results for \"" + query + "\" (Wikipedia):\n");
-        String topTitle = null;
-        int rank = 1;
+        JsonObject root = JsonParser.parseString(body).getAsJsonObject();
+        if (!root.has("results") || !root.get("results").isJsonArray()) {
+            return "";
+        }
+        JsonArray results = root.getAsJsonArray("results");
+        StringBuilder sb = new StringBuilder("--- SearXNG Web Results for \"" + query + "\" ---\n");
+        int count = 0;
         for (JsonElement el : results) {
-            JsonObject item = el.getAsJsonObject();
-            String title = item.get("title").getAsString();
-            if (topTitle == null) {
-                topTitle = title;
+            if (count >= 5 || !el.isJsonObject()) {
+                break;
             }
-            String rawSnippet = item.has("snippet") ? item.get("snippet").getAsString() : "";
-            String cleanSnippet = FetchUrlTool.htmlToCleanText(rawSnippet).replace("\n", " ");
-            String pageUrl = "https://en.wikipedia.org/wiki/" + title.replace(' ', '_');
-            sb.append(rank++).append(". ").append(title).append(" (").append(pageUrl).append(")\n")
-                    .append("   ").append(cleanSnippet).append("\n");
-        }
-
-        // Enrich the #1 hit with its full lead summary paragraph so the model gets concrete facts!
-        if (topTitle != null) {
-            String summary = fetchLeadSummaryQuietly(topTitle);
-            if (!summary.isEmpty()) {
-                sb.append("\nLead summary for '").append(topTitle).append("':\n").append(summary);
+            JsonObject r = el.getAsJsonObject();
+            String title = getStr(r, "title");
+            String link = getStr(r, "url");
+            String content = stripHtmlTags(getStr(r, "content"));
+            sb.append(count + 1).append(". ").append(title).append("\n")
+                    .append("   URL: ").append(link).append("\n");
+            if (!content.isEmpty()) {
+                sb.append("   ").append(clip(content, 240)).append("\n");
             }
+            count++;
         }
-        return sb.toString();
+        return count == 0 ? "" : sb.toString().stripTrailing();
     }
 
-    private String fetchLeadSummaryQuietly(String title) {
-        try {
-            String encodedTitle = URLEncoder.encode(title.replace(' ', '_'), StandardCharsets.UTF_8)
-                    .replace("+", "%20");
-            String body = getJson(wikiRestBase + encodedTitle);
-            JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
-            if (obj.has("extract") && !obj.get("extract").isJsonNull()) {
-                String extract = obj.get("extract").getAsString().strip();
-                return extract.length() <= 700 ? extract : extract.substring(0, 700).stripTrailing() + "...";
-            }
-        } catch (IOException | InterruptedException | RuntimeException ignored) {
-            if (ignored instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
+    private String searchBrave(String query) throws IOException, InterruptedException {
+        String url = "https://api.search.brave.com/res/v1/web/search?q=" + encode(query) + "&count=5";
+        String body = httpGet(url, Map.of("X-Subscription-Token", braveApiKey));
+        if (body == null) {
+            return "";
         }
-        return "";
-    }
-
-    private String queryHackerNews(String query) throws IOException, InterruptedException {
-        String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
-        String body = getJson(hnApiBase + "?query=" + encoded + "&tags=story&hitsPerPage=3");
         JsonObject root = JsonParser.parseString(body).getAsJsonObject();
-        JsonArray hits = root.has("hits") ? root.getAsJsonArray("hits") : new JsonArray();
+        if (!root.has("web") || !root.get("web").isJsonObject()) {
+            return "";
+        }
+        JsonObject web = root.getAsJsonObject("web");
+        if (!web.has("results") || !web.get("results").isJsonArray()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("--- Brave Web Results for \"" + query + "\" ---\n");
+        int count = 0;
+        for (JsonElement el : web.getAsJsonArray("results")) {
+            if (count >= 5 || !el.isJsonObject()) {
+                break;
+            }
+            JsonObject r = el.getAsJsonObject();
+            sb.append(count + 1).append(". ").append(getStr(r, "title")).append("\n")
+                    .append("   URL: ").append(getStr(r, "url")).append("\n");
+            String desc = stripHtmlTags(getStr(r, "description"));
+            if (!desc.isEmpty()) {
+                sb.append("   ").append(clip(desc, 240)).append("\n");
+            }
+            count++;
+        }
+        return count == 0 ? "" : sb.toString().stripTrailing();
+    }
+
+    private String searchNewsRss(String query, int maxItems) throws IOException, InterruptedException {
+        String sep = newsRssBase.contains("?") ? "&" : "?";
+        String url = newsRssBase + sep + "q=" + encode(query) + "&hl=en-US&gl=US&ceid=US:en";
+        String xml = httpGet(url, null);
+        if (xml == null || xml.isBlank()) {
+            return "";
+        }
+        String parsed = FetchUrlTool.parseRssOrAtomFeed(xml, "", maxItems);
+        if (parsed.isEmpty()) {
+            return "";
+        }
+        return "--- Live News RSS Headlines for \"" + query + "\" ---\n" + parsed;
+    }
+
+    private String searchWikipedia(String query) throws IOException, InterruptedException {
+        String searchUrl = wikiApiBase
+                + "?action=query&list=search&srsearch=" + encode(query)
+                + "&srlimit=4&utf8=1&format=json";
+        String body = httpGet(searchUrl, null);
+        if (body == null) {
+            return "";
+        }
+        JsonObject root = JsonParser.parseString(body).getAsJsonObject();
+        if (!root.has("query") || !root.get("query").isJsonObject()) {
+            return "";
+        }
+        JsonObject queryObj = root.getAsJsonObject("query");
+        if (!queryObj.has("search") || !queryObj.get("search").isJsonArray()) {
+            return "";
+        }
+        JsonArray hits = queryObj.getAsJsonArray("search");
         if (hits.isEmpty()) {
             return "";
         }
-        StringBuilder sb = new StringBuilder("Tech discussions (Hacker News):\n");
+
+        StringBuilder sb = new StringBuilder("--- Wikipedia Reference Results for \"" + query + "\" ---\n");
+        String topTitle = null;
+        int idx = 0;
         for (JsonElement el : hits) {
-            JsonObject h = el.getAsJsonObject();
-            String title = h.has("title") && !h.get("title").isJsonNull() ? h.get("title").getAsString() : "";
-            String url = h.has("url") && !h.get("url").isJsonNull() ? h.get("url").getAsString() : "";
-            int points = h.has("points") && !h.get("points").isJsonNull() ? h.get("points").getAsInt() : 0;
-            sb.append("- ").append(title).append(" (").append(points).append(" pts)")
-                    .append(url.isEmpty() ? "" : " — " + url).append("\n");
+            if (!el.isJsonObject()) {
+                continue;
+            }
+            JsonObject hit = el.getAsJsonObject();
+            String title = getStr(hit, "title");
+            if (idx == 0) {
+                topTitle = title;
+            }
+            String snippet = stripHtmlTags(getStr(hit, "snippet"));
+            String wikiUrl = "https://en.wikipedia.org/wiki/" + title.replace(' ', '_');
+            sb.append(idx + 1).append(". ").append(title).append(" (").append(wikiUrl).append(")\n");
+            if (!snippet.isEmpty()) {
+                sb.append("   ").append(clip(snippet, 240)).append("\n");
+            }
+            idx++;
+        }
+
+        if (topTitle != null && !topTitle.isBlank()) {
+            String summaryUrl = (wikiRestBase.endsWith("/") ? wikiRestBase : wikiRestBase + "/")
+                    + encode(topTitle.replace(' ', '_')).replace("+", "%20");
+            String sumBody = httpGet(summaryUrl, null);
+            if (sumBody != null) {
+                try {
+                    JsonObject sumObj = JsonParser.parseString(sumBody).getAsJsonObject();
+                    String extract = getStr(sumObj, "extract");
+                    if (!extract.isEmpty()) {
+                        sb.append("\nLead summary for '").append(topTitle).append("':\n")
+                                .append(clip(extract, 700));
+                    }
+                } catch (RuntimeException ignored) {
+                    // Non-fatal summary parse skip.
+                }
+            }
         }
         return sb.toString().stripTrailing();
     }
 
-    private String querySearxng(String query) throws IOException, InterruptedException {
-        String base = searxngBase.endsWith("/") ? searxngBase.substring(0, searxngBase.length() - 1) : searxngBase;
-        String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
-        String body = getJson(base + "/search?q=" + encoded + "&format=json");
-        JsonObject root = JsonParser.parseString(body).getAsJsonObject();
-        JsonArray results = root.has("results") ? root.getAsJsonArray("results") : new JsonArray();
-        if (results.isEmpty()) {
-            return "No SearXNG results found for '" + query + "'.";
+    private String searchHackerNews(String query) throws IOException, InterruptedException {
+        String url = hnApiBase + "?query=" + encode(query) + "&hitsPerPage=4";
+        String body = httpGet(url, null);
+        if (body == null) {
+            return "No Hacker News results found for: " + query;
         }
-        StringBuilder sb = new StringBuilder("Web search results for \"" + query + "\":\n");
-        int count = 0;
-        for (JsonElement el : results) {
-            if (count >= 4) {
+        JsonObject root = JsonParser.parseString(body).getAsJsonObject();
+        if (!root.has("hits") || !root.get("hits").isJsonArray() || root.getAsJsonArray("hits").isEmpty()) {
+            return "No Hacker News results found for: " + query;
+        }
+        StringBuilder sb = new StringBuilder("--- Tech / HN Search Results for \"" + query + "\" ---\n");
+        int idx = 0;
+        for (JsonElement el : root.getAsJsonArray("hits")) {
+            if (idx >= 4 || !el.isJsonObject()) {
                 break;
             }
-            JsonObject item = el.getAsJsonObject();
-            String title = item.has("title") ? item.get("title").getAsString() : "";
-            String url = item.has("url") ? item.get("url").getAsString() : "";
-            String content = item.has("content") ? item.get("content").getAsString() : "";
-            sb.append(++count).append(". ").append(title).append(" (").append(url).append(")\n")
-                    .append("   ").append(content).append("\n");
+            JsonObject h = el.getAsJsonObject();
+            String title = getStr(h, "title");
+            if (title.isEmpty()) {
+                title = getStr(h, "story_title");
+            }
+            String link = getStr(h, "url");
+            int points = h.has("points") && !h.get("points").isJsonNull() ? h.get("points").getAsInt() : 0;
+            sb.append(idx + 1).append(". ").append(title).append(" (").append(points).append(" pts)\n");
+            if (!link.isEmpty()) {
+                sb.append("   URL: ").append(link).append("\n");
+            }
+            idx++;
         }
         return sb.toString().stripTrailing();
     }
 
-    private String getJson(String url) throws IOException, InterruptedException {
-        HttpRequest req = HttpRequest.newBuilder()
+    private String httpGet(String url, Map<String, String> extraHeaders) throws IOException, InterruptedException {
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(url))
                 .timeout(TIMEOUT)
                 .header("User-Agent", USER_AGENT)
-                .header("Accept", "application/json")
-                .GET()
-                .build();
-        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                .header("Accept", "application/json,application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.5")
+                .GET();
+        if (extraHeaders != null) {
+            for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+                builder.header(entry.getKey(), entry.getValue());
+            }
+        }
+        HttpResponse<String> resp = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-            throw new IOException("HTTP " + resp.statusCode() + " from search endpoint");
+            return null;
         }
         return resp.body();
+    }
+
+    private static String encode(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8);
+    }
+
+    private static String getStr(JsonObject obj, String key) {
+        return obj.has(key) && !obj.get(key).isJsonNull() && obj.get(key).isJsonPrimitive()
+                ? obj.get(key).getAsString().trim()
+                : "";
+    }
+
+    private static String stripHtmlTags(String s) {
+        return s.replaceAll("(?s)<[^>]+>", "")
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&")
+                .replace("&#039;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private static String clip(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max).stripTrailing() + "...";
     }
 }

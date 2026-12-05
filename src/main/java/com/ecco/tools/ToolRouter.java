@@ -43,6 +43,12 @@ public final class ToolRouter {
             "interface", "record", "method", "methods", "package", "packages", "index",
             "pom", "source", "sources", "inspect");
 
+    private static final Set<String> NAVIGATION_WORDS = Set.of(
+            "route", "routes", "routing", "highway", "highways", "interstate", "freeway",
+            "mileage", "miles", "drive", "driving", "road", "roadtrip", "trip", "travel",
+            "moving", "directions", "detour", "pass", "passes", "waypoint", "waypoints",
+            "commute", "navigate", "navigation");
+
     private static final Set<String> WEATHER_WORDS = Set.of(
             "weather", "forecast", "forecasts", "climate", "temperature", "temperatures",
             "temp", "temps", "snow", "snowfall", "snowy", "blizzard", "ice", "icy",
@@ -53,10 +59,9 @@ public final class ToolRouter {
 
     private static final Set<String> WEB_WORDS = Set.of(
             "search", "searches", "web", "online", "internet", "wikipedia", "wiki",
-            "article", "url", "link", "fetch", "curl", "curls", "lookup", "news",
-            "latest", "current", "route", "routes", "highway", "highways", "interstate",
-            "mileage", "miles", "drive", "driving", "road", "roadtrip", "trip", "travel",
-            "moving", "city", "distance", "population");
+            "article", "url", "link", "links", "fetch", "curl", "curls", "rss", "feed",
+            "lookup", "news", "headline", "headlines", "latest", "current", "city",
+            "distance", "population");
 
     private static final Set<String> SYSTEM_WORDS = Set.of(
             "command", "commands", "terminal", "shell", "bash", "zsh", "execute",
@@ -87,6 +92,9 @@ public final class ToolRouter {
 
         if (hasAttachedFiles || FILE_PATH_HINT.matcher(text).find() || intersects(words, WORKSPACE_WORDS)) {
             selected.add(ToolCategory.WORKSPACE);
+        }
+        if (intersects(words, NAVIGATION_WORDS)) {
+            selected.add(ToolCategory.NAVIGATION);
         }
         if (intersects(words, WEATHER_WORDS)) {
             selected.add(ToolCategory.WEATHER);

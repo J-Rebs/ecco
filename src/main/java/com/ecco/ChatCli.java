@@ -23,6 +23,7 @@ import com.ecco.tools.FetchUrlTool;
 import com.ecco.tools.IndexProjectTool;
 import com.ecco.tools.ListFilesTool;
 import com.ecco.tools.ReadFileTool;
+import com.ecco.tools.RouteWeatherTool;
 import com.ecco.tools.RunCommandTool;
 import com.ecco.tools.Tool;
 import com.ecco.tools.ToolRegistry;
@@ -173,6 +174,7 @@ public class ChatCli {
         registry.register(new ListFilesTool(inspector));
         registry.register(new WebSearchTool());
         registry.register(new FetchUrlTool());
+        registry.register(new RouteWeatherTool());
         registry.register(new WeatherClimateTool());
         registry.register(new RunCommandTool());
         return registry;
@@ -1165,10 +1167,12 @@ public class ChatCli {
 
     private void printActiveToolBudgetNotice() {
         int active = toolRegistry.activeToolCount() + (canUseThinkRelay() ? 1 : 0);
-        out.println("Active tool schemas: " + active + " (recommended <= "
-                + ToolRegistry.RECOMMENDED_MAX_ACTIVE_TOOLS + " on 3B models to avoid schema token bloat)");
-        if (active > ToolRegistry.RECOMMENDED_MAX_ACTIVE_TOOLS) {
-            out.println("  [tip] Disable unused tools with `/plugins disable <name>` to save context & improve 3B routing.");
+        out.println("Enabled tools in registry: " + active
+                + " (routing mode `" + toolMode.name().toLowerCase()
+                + "` sends only matching category schemas per turn; <= "
+                + ToolRegistry.RECOMMENDED_MAX_ACTIVE_TOOLS + " recommended when `/tools all`)");
+        if (toolMode == ToolRouter.Mode.ALL && active > ToolRegistry.RECOMMENDED_MAX_ACTIVE_TOOLS) {
+            out.println("  [tip] Switch to `/tools smart` or disable unused tools with `/plugins disable <name>`.");
         }
     }
 

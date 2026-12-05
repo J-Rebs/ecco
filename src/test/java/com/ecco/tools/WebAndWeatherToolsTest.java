@@ -33,10 +33,30 @@ class WebAndWeatherToolsTest {
                       <body>
                         <h1>Interstate 40 Guide</h1>
                         <p>Connects <b>Albuquerque</b> &amp; Barstow safely in winter.</p>
+                        <p>Filler intro paragraph one with general background details.</p>
+                        <p>Filler intro paragraph two with historical Route 66 notes.</p>
+                        <p>January Advisory: Expect snow and icy bridges near Flagstaff at 7000 ft.</p>
+                        <a href="/chains">Arizona Chain Rules</a>
                       </body>
                     </html>
                     """;
             send(exchange, 200, "text/html; charset=utf-8", html);
+        });
+
+        server.createContext("/rss", exchange -> {
+            String rss = """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <rss version="2.0"><channel>
+                      <title>Road Advisories</title>
+                      <item>
+                        <title>I-40 reopens in northern Arizona after winter storm</title>
+                        <pubDate>Fri, 20 Feb 2026 08:00:00 GMT</pubDate>
+                        <source url="https://www.azfamily.com">AZ Family</source>
+                        <description>Crews cleared snow near Flagstaff.</description>
+                      </item>
+                    </channel></rss>
+                    """;
+            send(exchange, 200, "application/rss+xml; charset=utf-8", rss);
         });
 
         server.createContext("/wiki-api", exchange -> {
@@ -66,16 +86,72 @@ class WebAndWeatherToolsTest {
         });
 
         server.createContext("/geo", exchange -> {
+            String query = exchange.getRequestURI().getQuery() == null ? "" : exchange.getRequestURI().getQuery();
+            String json;
+            if (query.contains("Albuquerque")) {
+                json = """
+                        {"results":[{"name":"Albuquerque","admin1":"New Mexico","country_code":"US","latitude":35.0845,"longitude":-106.6511,"elevation":1511.0}]}
+                        """;
+            } else if (query.contains("Francisco")) {
+                json = """
+                        {"results":[{"name":"San Francisco","admin1":"California","country_code":"US","latitude":37.7749,"longitude":-122.4194,"elevation":16.0}]}
+                        """;
+            } else {
+                json = """
+                        {"results":[{"name":"Flagstaff","admin1":"Arizona","country_code":"US","latitude":35.1983,"longitude":-111.6513,"elevation":2106.0}]}
+                        """;
+            }
+            send(exchange, 200, "application/json", json);
+        });
+
+        server.createContext("/osrm/", exchange -> {
             String json = """
                     {
-                      "results": [
+                      "code": "Ok",
+                      "routes": [
                         {
-                          "name": "Flagstaff",
-                          "admin1": "Arizona",
-                          "country_code": "US",
-                          "latitude": 35.1983,
-                          "longitude": -111.6513,
-                          "elevation": 2106.0
+                          "distance": 1746600.0,
+                          "duration": 69480.0,
+                          "geometry": {
+                            "type": "LineString",
+                            "coordinates": [
+                              [-106.6511, 35.0845],
+                              [-111.6513, 35.1983],
+                              [-117.0228, 34.8958],
+                              [-119.0187, 35.3733],
+                              [-122.4194, 37.7749]
+                            ]
+                          },
+                          "legs": [
+                            {
+                              "steps": [
+                                {
+                                  "distance": 1078000.0,
+                                  "ref": "I 40; US 66",
+                                  "name": "Coronado Freeway",
+                                  "maneuver": {"location": [-106.6511, 35.0845]}
+                                },
+                                {
+                                  "distance": 188000.0,
+                                  "ref": "CA 58",
+                                  "name": "Barstow-Bakersfield Highway",
+                                  "maneuver": {"location": [-117.0228, 34.8958]}
+                                },
+                                {
+                                  "distance": 310000.0,
+                                  "ref": "I 5",
+                                  "name": "Westside Freeway",
+                                  "maneuver": {"location": [-119.0187, 35.3733]}
+                                },
+                                {
+                                  "distance": 100.0,
+                                  "ref": "",
+                                  "name": "Market Street",
+                                  "maneuver": {"location": [-122.4194, 37.7749]}
+                                }
+                              ]
+                            }
+                          ]
                         }
                       ]
                     }
@@ -86,6 +162,7 @@ class WebAndWeatherToolsTest {
         server.createContext("/forecast", exchange -> {
             String json = """
                     {
+                      "elevation": 2106.0,
                       "current": {"temperature_2m": 34.5, "wind_speed_10m": 9.2, "weather_code": 71},
                       "daily": {
                         "time": ["2026-12-05", "2026-12-06"],
@@ -124,28 +201,42 @@ class WebAndWeatherToolsTest {
     }
 
     @Test
-    void fetchUrlToolStripsHtmlAndScriptsAndRejectsNonHttpSchemes() throws IOException {
-        FetchUrlTool tool = new FetchUrlTool(httpClient, 500);
+    void fetchUrlToolStripsHtmlSupportsFocusGrepLinksAndRssFeeds() throws IOException {
+        FetchUrlTool tool = new FetchUrlTool(httpClient, 700);
         assertEquals(ToolCategory.WEB, tool.category());
         assertTrue(tool.requiresApproval());
 
-        String text = tool.execute(Map.of("url", baseUrl + "/page"));
+        String text = tool.execute(Map.of("url", baseUrl + "/page", "include_links", "true"));
         assertTrue(text.contains("Interstate 40 Guide"));
         assertTrue(text.contains("Connects Albuquerque & Barstow safely in winter."));
+        assertTrue(text.contains("Arizona Chain Rules -> " + baseUrl + "/chains"));
         assertFalse(text.contains("alert('noisy')"));
         assertFalse(text.contains("color: red"));
+
+        // Focus windowing on a tight char budget still extracts the matching Flagstaff paragraph!
+        FetchUrlTool tightTool = new FetchUrlTool(httpClient, 180);
+        String focused = tightTool.execute(Map.of("url", baseUrl + "/page", "focus", "Flagstaff"));
+        assertTrue(focused.contains("Flagstaff"));
+
+        // Native RSS XML feed parsing
+        String rssOut = tool.execute(Map.of("url", baseUrl + "/rss"));
+        assertTrue(rssOut.contains("I-40 reopens in northern Arizona after winter storm"));
+        assertTrue(rssOut.contains("[AZ Family]"));
+        assertTrue(rssOut.contains("https://www.azfamily.com"));
 
         String blocked = tool.execute(Map.of("url", "file:///etc/passwd"));
         assertTrue(blocked.contains("[error] Only http:// and https://"));
     }
 
     @Test
-    void webSearchToolQueriesWikipediaAndIncludesLeadSummary() throws IOException {
+    void webSearchToolQueriesWikipediaAndLiveNewsRss() throws IOException {
         WebSearchTool tool = new WebSearchTool(
                 httpClient,
                 baseUrl + "/wiki-api",
                 baseUrl + "/wiki-summary/",
+                baseUrl + "/rss",
                 baseUrl + "/hn",
+                null,
                 null);
         assertEquals(ToolCategory.WEB, tool.category());
         assertTrue(tool.requiresApproval());
@@ -154,6 +245,10 @@ class WebAndWeatherToolsTest {
         assertTrue(out.contains("Interstate 40 runs west through Flagstaff"));
         assertTrue(out.contains("Lead summary for 'Interstate 40'"));
         assertTrue(out.contains("connecting New Mexico, Arizona, and California"));
+
+        String newsOut = tool.execute(Map.of("query", "I-40 snow", "source", "news"));
+        assertTrue(newsOut.contains("Live News RSS Headlines"));
+        assertTrue(newsOut.contains("I-40 reopens in northern Arizona"));
     }
 
     @Test
@@ -174,6 +269,32 @@ class WebAndWeatherToolsTest {
         assertTrue(out.contains("Historical Climate (JANUARY"));
         assertTrue(out.contains("Freezing nights (<=32°F): 2 of 3 days"));
         assertTrue(out.contains("Monthly snowfall: 5.50 in"));
+    }
+
+    @Test
+    void routeWeatherToolComputesTrueWestboundHighwaysMileageAndCorridorSnowAlerts() throws IOException {
+        RouteWeatherTool tool = new RouteWeatherTool(
+                httpClient,
+                baseUrl + "/geo",
+                baseUrl + "/osrm",
+                baseUrl + "/forecast",
+                baseUrl + "/archive");
+        assertEquals(ToolCategory.NAVIGATION, tool.category());
+        assertTrue(tool.requiresApproval());
+
+        String out = tool.execute(Map.of(
+                "origin", "Albuquerque, NM",
+                "destination", "San Francisco, CA",
+                "month", "January"));
+
+        assertTrue(out.contains("Albuquerque, New Mexico -> San Francisco, California"));
+        assertTrue(out.contains("1,085 miles"));
+        assertTrue(out.contains("San Francisco is WEST of Albuquerque"));
+        assertTrue(out.contains("I-40 W — 670 mi"), out);
+        assertTrue(out.contains("CA-58 W — 117 mi"), out);
+        assertTrue(out.contains("I-5 NW — 193 mi"), out);
+        assertTrue(out.contains("[HIGH ELEVATION / SNOW-ICE WATCH]"));
+        assertTrue(out.contains("JAN avg"));
     }
 
     private static void send(
