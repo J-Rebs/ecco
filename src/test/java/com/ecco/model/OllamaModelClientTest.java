@@ -55,12 +55,21 @@ class OllamaModelClientTest {
         });
 
         server.createContext("/api/chat", exchange -> {
-            lastChatRequestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            String body = """
-                    {"message":{"role":"assistant","content":"Hello "},"done":false}
-                    {"message":{"role":"assistant","content":"from Mistral!"},"done":false}
-                    {"message":{"role":"assistant","content":""},"done":true}
-                    """;
+            String reqBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            lastChatRequestBody.set(reqBody);
+            String body;
+            if (reqBody.contains("\"tools\"")) {
+                body = """
+                        {"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"read_file","arguments":{"path":"README.md"}}}]},"done":false}
+                        {"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":120,"prompt_eval_duration":4000000000,"eval_count":18,"eval_duration":1500000000,"load_duration":500000000}
+                        """;
+            } else {
+                body = """
+                        {"message":{"role":"assistant","content":"Hello "},"done":false}
+                        {"message":{"role":"assistant","content":"from Mistral!"},"done":false}
+                        {"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":80,"prompt_eval_duration":2000000000,"eval_count":10,"eval_duration":1000000000,"load_duration":100000000}
+                        """;
+            }
             sendResponse(exchange, 200, body);
         });
 
@@ -173,6 +182,31 @@ class OllamaModelClientTest {
         assertTrue(cancellation.isCancelled());
         assertEquals("Hello ", partial);
         assertEquals(List.of("Hello "), tokens);
+    }
+
+    @Test
+    void sendsToolDefinitionsParsesToolCallsAndCapturesMetrics() throws IOException {
+        JsonObject schema = new JsonObject();
+        schema.addProperty("type", "object");
+        ToolDefinition readTool = new ToolDefinition("read_file", "Read a file", schema);
+
+        ChatTurnResult result = client.chatWithTools(
+                "mistral",
+                List.of(ChatMessage.of(Role.USER, "Inspect README")),
+                List.of(readTool),
+                null,
+                CancellationToken.none());
+
+        assertTrue(result.hasToolCalls());
+        assertEquals("read_file", result.toolCalls().get(0).name());
+        assertEquals("README.md", result.toolCalls().get(0).arg("path"));
+        assertEquals(120, result.metrics().promptTokens());
+        assertEquals(18, result.metrics().outputTokens());
+        assertTrue(result.metrics().outputTokensPerSecond() > 10.0);
+
+        JsonObject sentPayload = JsonParser.parseString(lastChatRequestBody.get()).getAsJsonObject();
+        assertTrue(sentPayload.has("tools"));
+        assertEquals(0.3, sentPayload.getAsJsonObject("options").get("temperature").getAsDouble());
     }
 
     private static void sendResponse(com.sun.net.httpserver.HttpExchange exchange, int status, String body)

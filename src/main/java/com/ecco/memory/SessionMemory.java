@@ -28,6 +28,7 @@ public class SessionMemory {
     private int maxTokens;
     private final int maxMessages;
     private final Deque<ChatMessage> messages = new ArrayDeque<>();
+    private final List<ChatMessage> evictedBuffer = new ArrayList<>();
     private int currentTokens;
     private int evictedCount;
 
@@ -93,8 +94,22 @@ public class SessionMemory {
 
     public void clear() {
         messages.clear();
+        evictedBuffer.clear();
         evictedCount = 0;
         currentTokens = pinnedSystemTokens();
+    }
+
+    /**
+     * Returns and clears messages evicted from working memory since the last drain,
+     * allowing a scrolling-summary manager to preserve their gist.
+     */
+    public List<ChatMessage> drainEvictedMessages() {
+        if (evictedBuffer.isEmpty()) {
+            return List.of();
+        }
+        List<ChatMessage> drained = List.copyOf(evictedBuffer);
+        evictedBuffer.clear();
+        return drained;
     }
 
     /**
@@ -185,6 +200,7 @@ public class SessionMemory {
             ChatMessage oldest = messages.removeFirst();
             currentTokens -= estimateTokens(oldest);
             evictedCount++;
+            evictedBuffer.add(oldest);
         }
     }
 }

@@ -101,12 +101,22 @@ class CliConfigTest {
         assertEquals(0, defaults.initialFiles().size());
 
         CliConfig custom = CliConfig.parseArgs(
-                new String[]{"--file", "README.md", "-f", "pom.xml", "--no-autostart"},
+                new String[]{
+                        "--file", "README.md", "-f", "pom.xml",
+                        "--think-model", "mistral:7b",
+                        "--temperature", "0.2",
+                        "--no-autostart"
+                },
                 Map.of("ECCO_STORAGE_DIR", tempDir.toString()));
         assertEquals(tempDir, custom.resolvedStorageDir());
+        assertEquals("mistral:7b", custom.thinkModel());
+        assertEquals(0.2, custom.temperature());
         assertEquals(false, custom.autoStartRuntime());
         assertEquals(2, custom.initialFiles().size());
         assertEquals(Path.of("README.md"), custom.initialFiles().get(0));
         assertEquals(Path.of("pom.xml"), custom.initialFiles().get(1));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> CliConfig.parseArgs(new String[]{"--temperature", "3.5"}, Map.of()));
     }
 }

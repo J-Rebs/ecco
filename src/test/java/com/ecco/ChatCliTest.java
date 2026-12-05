@@ -4,10 +4,15 @@ import com.ecco.context.ContextFileStore;
 import com.ecco.context.FileInspector;
 import com.ecco.model.CancellationToken;
 import com.ecco.model.ChatMessage;
+import com.ecco.model.ChatMetrics;
+import com.ecco.model.ChatTurnResult;
 import com.ecco.model.ModelClient;
+import com.ecco.model.ToolCall;
+import com.ecco.model.ToolDefinition;
 import com.ecco.model.profile.ModelInferenceOptions;
 import com.ecco.runtime.LocalRuntime;
 import com.ecco.storage.PlainTextSessionStore;
+import com.ecco.tools.ToolRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -21,8 +26,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -219,8 +226,112 @@ class ChatCliTest {
 
         String output = outputBuffer.toString();
         assertTrue(output.contains("Partial start"));
-        assertTrue(output.contains("[interrupted]"));
+        assertTrue(output.contains("interrupted"));
         assertTrue(output.contains("[ministral-3:3b] Echo: Actually just say hi"));
+    }
+
+    @Test
+    void gatesLocalToolsBehindApprovalAndRunsAutomaticDeepThinkRelay() throws IOException {
+        Path secretNote = tempDir.resolve("note.txt");
+        Files.writeString(secretNote, "magic-number=777\n");
+
+        PlainTextSessionStore store = new PlainTextSessionStore(tempDir);
+        ContextFileStore contextStore = new ContextFileStore(tempDir);
+        CliConfig config = new CliConfig(
+                tempDir,
+                "ollama",
+                "ministral-3:3b",
+                "mistral",
+                "http://localhost:11434",
+                null,
+                4096,
+                40,
+                ModelInferenceOptions.empty(),
+                "You are Ecco.",
+                List.of(),
+                false,
+                false);
+
+        AtomicInteger callIndex = new AtomicInteger(0);
+        FakeModelClient agentClient = new FakeModelClient() {
+            @Override
+            public boolean isModelAvailable(String modelName) {
+                return true;
+            }
+
+            @Override
+            public ChatTurnResult chatWithTools(
+                    String modelName,
+                    List<ChatMessage> messages,
+                    List<ToolDefinition> tools,
+                    Consumer<String> tokenConsumer,
+                    CancellationToken cancellationToken) {
+                int step = callIndex.getAndIncrement();
+                if (step == 0) {
+                    // Turn 1: model asks to read note.txt
+                    return new ChatTurnResult(
+                            "",
+                            List.of(new ToolCall("read_file", Map.of("path", secretNote.toString()))),
+                            ChatMetrics.empty());
+                }
+                if (step == 1) {
+                    // Turn 1 follow-up after user approves read_file: verify tool output arrived!
+                    String toolOut = messages.get(messages.size() - 1).content();
+                    assertTrue(toolOut.contains("magic-number=777"));
+                    String reply = "The file contains magic-number=777.";
+                    if (tokenConsumer != null) {
+                        tokenConsumer.accept(reply);
+                    }
+                    return new ChatTurnResult(reply, List.of(), ChatMetrics.empty());
+                }
+                if (step == 2) {
+                    // Turn 2: model automatically decides to escalate to deeper local thinker!
+                    return new ChatTurnResult(
+                            "",
+                            List.of(new ToolCall(ToolRegistry.ESCALATE_TO_THINKER_TOOL,
+                                    Map.of("problem_brief", "Prove why 777 is divisible by 7",
+                                            "reason", "multi-step math reasoning"))),
+                            ChatMetrics.empty());
+                }
+                // Step 3: deeper thinker ("mistral") answers!
+                assertEquals("mistral", modelName);
+                String deepReply = "777 = 7 * 111, so it is divisible by 7.";
+                if (tokenConsumer != null) {
+                    tokenConsumer.accept(deepReply);
+                }
+                return new ChatTurnResult(deepReply, List.of(),
+                        new ChatMetrics(50, 12, 1_000_000_000L, 1_000_000_000L, 100_000_000L));
+            }
+        };
+
+        String userScript = String.join("\n",
+                "Check note.txt",
+                "y", // Approve read_file tool!
+                "Prove why 777 is divisible by 7",
+                "/exit") + "\n";
+
+        StringWriter outputBuffer = new StringWriter();
+        ChatCli cli = new ChatCli(
+                config,
+                agentClient,
+                store,
+                contextStore,
+                new FileInspector(),
+                null,
+                new BufferedReader(new StringReader(userScript)),
+                new PrintWriter(outputBuffer, true));
+
+        cli.run();
+
+        String output = outputBuffer.toString();
+        assertTrue(output.contains("Allow? [y/N]"));
+        assertTrue(output.contains("The file contains magic-number=777."));
+        assertTrue(output.contains("[relay 1/3] Handing off to local deep thinker: mistral"));
+        assertTrue(output.contains("777 = 7 * 111"));
+        assertTrue(output.contains("[relay 3/3] Unloaded mistral"));
+        // Verify fast model was unloaded before relay AND thinker was unloaded after relay!
+        assertTrue(agentClient.unloadedModels.contains("ministral-3:3b"));
+        assertTrue(agentClient.unloadedModels.contains("mistral"));
     }
 
     private static class FakeModelClient implements ModelClient {

@@ -2,6 +2,26 @@
 
 A concise log of architectural changes and local-inference experiments as Ecco evolves.
 
+## 2026-12-05 — 100%-Local 3-Tier Context, Permissioned Tools, Automatic Think Relay, & Progress Visualizer
+
+### What We Built (Zero Cloud, Zero API Keys)
+1. **3-Tier Local Context System (`SessionMemory` + `ScrollingContextManager` + `LocalMemoryIndex`)**:
+   - **Tier 1 (Working Memory):** Hot recent turns in `SessionMemory`, aligned to `num_ctx - 512`.
+   - **Tier 2 (Scrolling Summary):** Evicted turns are drained from `SessionMemory` and folded instantaneously (`0 ms`, zero extra RAM) into a bounded rolling summary pinned under the system prompt; `/compact` compresses the full conversation into an LLM-written summary to reclaim context.
+   - **Tier 3 (Local BM25 Recall):** Pure-Java BM25 + recency search across `ecco-chats/*.txt` and `context/*.md` (`0 MB` extra model RAM). Injects only the top 2 matching snippets right before the latest user message (keeping the system prefix static for Ollama KV-cache reuse). Also exposed manually via `/recall <keywords>`.
+2. **Permissioned Local Tools (`com.ecco.tools`)**:
+   - Wired Ollama native tool calling (`tools` + `tool_calls` + `Role.TOOL`) for `read_file`, `list_files`, and `run_command` (e.g., `curl` for web info, `git status`, `mvn test`).
+   - Every filesystem and terminal tool requires explicit `Allow? [y/N]` user approval (default `N`), runs with a 15-second timeout, and truncates output to fit `num_ctx`. Toggleable via `/tools on|off`.
+3. **Automatic Local Deep-Think Relay (`escalate_to_thinker` + `/think`)**:
+   - The fast local 3B model can automatically decide to hand off hard reasoning/coding tasks to the larger local 7B thinker (`--think-model`, default `mistral`).
+   - Sequentially unloads the 3B model (`keep_alive: 0`) → runs the 7B model on the distilled brief via safe CPU `mmap` → unloads 7B → returns cleanly to the fast 3B model, so two models never compete for 8 GB RAM simultaneously.
+4. **Calm Formatted Replies & Live Progress Visualizer (`com.ecco.ui.ReplyRenderer` + `ProgressVisualizer`)**:
+   - Replaced the distracting raw token-by-token markdown ticker with a calm single-line progress bar (`reading ~N tok` → `writing reply ~N tok`) followed by one cleanly rendered block via `ReplyRenderer` (real ANSI bold, headings, inline code, fenced code gutters, clean `•` bullets, comfortable line wrapping, and subtle header/footer divider bars with measured `tok/s`).
+   - Added `/stream [on|off]` so you can still toggle raw token streaming anytime, and `Ctrl+C` still interrupts immediately and renders any partial reply cleanly.
+5. **Local Speed & Quality Tuning**:
+   - Tuned `MistralLocalProfile` per model size on 8 GB Apple Silicon Macs: `Ministral-3-3B` (~2.15 GB) uses light hybrid Metal GPU offload (`num_gpu=8`, ~650 MB wired) for faster replies while 7B `mistral` stays strictly on CPU `mmap` (`num_gpu=0`).
+   - Added `--temperature` (default `0.3` for Mistral) and a tighter English-first default system prompt to cut rambling and small-model code typos.
+
 ## 2026-12-04 — Hyper-Tuning Ecco for Local Mistral on 8 GB Apple Silicon
 
 ### Problem Observed

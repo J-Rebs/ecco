@@ -81,6 +81,20 @@ public interface ModelClient {
     }
 
     /**
+     * Sends conversation messages along with optional tool definitions, returning
+     * streamed text, any requested tool calls, and backend timing metrics.
+     */
+    default ChatTurnResult chatWithTools(
+            String modelName,
+            List<ChatMessage> messages,
+            List<ToolDefinition> tools,
+            Consumer<String> tokenConsumer,
+            CancellationToken cancellationToken) throws IOException {
+        String text = chat(modelName, messages, tokenConsumer, cancellationToken);
+        return new ChatTurnResult(text, List.of(), ChatMetrics.empty());
+    }
+
+    /**
      * Releases the given model from local memory if supported by the backend.
      * Remote or stateless providers can leave this as a no-op.
      */

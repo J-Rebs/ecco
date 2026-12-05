@@ -22,16 +22,19 @@ stdin -> ChatCli -> SessionMemory (active context window)
 3. **File inspection & context files (`FileInspector` + `ContextFileStore`)**: `--file` / `/file` reads local text files (line-numbered, optional `start-end` range, safely capped to fit `num_ctx`) or directory trees and pins them into `SessionMemory`. Ecco also maintains plain-text Markdown context files in `<storageDir>/context/*.md` via `ecco-context.md`, `/remember`, and `/context save [name]`.
 4. **Chat loop (`ChatCli.handleUserMessage`)**: Appends your message to `SessionMemory` and disk, sends `memory.getContextMessages()` (pinned system prompt + loaded context/files + recent turns) to `ModelClient.chat(...)`, prints streamed tokens, and saves the reply. On exit or `/model` switch, unloads the model (`keep_alive: 0`) and shuts down any managed runtime process.
 
-## Session Memory (`SessionMemory`)
+## 3-Tier Local Context (`SessionMemory` + `ScrollingContextManager` + `LocalMemoryIndex`)
 
-LLMs are stateless over HTTP—they only "remember" what is sent in each request's `messages` array.
+LLMs are stateless over HTTP—they only "remember" what is sent in each request's `messages` array. Ecco combines three pure-local tiers inside a tight `num_ctx` budget:
 
-- The optional **system prompt** is pinned at index `0` and is never evicted.
-- Conversation turns are stored in a FIFO `ArrayDeque` bounded by two limits:
-  - **Message count** (`--max-messages`, default `40`)
-  - **Approximate token budget** (`--max-tokens`, default `4096`, estimated at `ceil(chars / 4) + 4` tokens per message—a deliberate heuristic, not an exact model tokenizer)
-- When a new message pushes memory over either limit, the oldest non-system messages are dropped from active context (keeping at least the latest message). Dropped messages remain in the `.txt` file on disk.
-- `/system <prompt>` or `--system-file` lets you change the pinned system prompt to test different personas or workflows.
+- **Tier 1 — Hot Working Memory (`SessionMemory`)**: Keeps the pinned system prompt + active context/files at index `0` and recent turns in a FIFO `ArrayDeque` bounded by `--max-messages` (`40`) and `num_ctx - 512` (`1536` tokens on 8 GB Macs).
+- **Tier 2 — Scrolling Summary (`ScrollingContextManager`)**: When old turns are evicted from `SessionMemory`, they are folded instantly (`0 ms`) into a compact rolling bullet summary pinned under the system prompt instead of vanishing. `/compact` asks the model to rewrite working memory into a fresh concise summary.
+- **Tier 3 — Local BM25 Recall (`LocalMemoryIndex`)**: Pure-Java BM25 + recency keyword search over `context/*.md` and past `session-*.txt` logs (`0 MB` extra model RAM). Injects the top 2 matching snippets right before the latest user message (keeping the system prefix unchanged for Ollama KV-cache reuse). Also runnable directly via `/recall <keywords>`.
+
+## Permissioned Tools, Automatic Think Relay, & Progress Visualization
+
+- **`com.ecco.tools` (`Tool`, `ToolRegistry`, `ReadFileTool`, `ListFilesTool`, `RunCommandTool`)**: Uses Ollama's native tool-calling API. Every filesystem or shell tool requires explicit `Allow? [y/N]` user confirmation (default `N`), runs with a 15s timeout, and truncates output to fit `num_ctx`.
+- **Automatic Local Deep-Think Relay (`escalate_to_thinker` / `/think`)**: Lets the fast 3B local model hand off complex reasoning tasks to a deeper local model (`--think-model`, default `mistral`). Unloads the fast model (`keep_alive: 0`) before loading the deep model and unloads the deep model afterward so two models never share 8 GB RAM at once.
+- **`ProgressVisualizer` (`com.ecco.ui`)**: Renders a live animated progress bar during model load / prompt eval / deep thinking (calibrated from Ollama's `prompt_eval_duration` metrics) and prints a reply-budget bar + measured `tok/s` footer after each turn.
 
 ## Plain-Text Storage (`PlainTextSessionStore`)
 
@@ -77,4 +80,4 @@ All tests in `src/test/java` run offline with `mvn test`:
 
 - `OllamaModelClientTest` and `OpenAiCompatibleModelClientTest` spin up an in-process JDK `HttpServer` on localhost to test real HTTP + streaming parsing without needing a live model server.
 - `ChatCliTest` drives the CLI loop with in-memory readers/writers and a fake `ModelClient`.
-- `SessionMemoryTest`, `PlainTextSessionStoreTest`, `CliConfigTest`, `ModelProfileTest`, `FileInspectorTest`, `ContextFileStoreTest`, and `OllamaLocalRuntimeTest` test eviction, file round-tripping, flag/env parsing, hardware-aware model profile resolution, safe file inspection, context files, and local runtime lifecycle directly.
+- `SessionMemoryTest`, `PlainTextSessionStoreTest`, `CliConfigTest`, `ModelProfileTest`, `FileInspectorTest`, `ContextFileStoreTest`, `ScrollingAndRecallTest`, `LocalToolsTest`, `ProgressVisualizerTest`, and `OllamaLocalRuntimeTest` test eviction, scrolling summaries, BM25 recall, permissioned tools, progress bars, file round-tripping, flag/env parsing, hardware-aware model profile resolution, and local runtime lifecycle directly.

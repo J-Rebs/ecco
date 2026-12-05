@@ -1,0 +1,37 @@
+package com.ecco.tools;
+
+import com.ecco.model.ToolDefinition;
+
+import java.io.IOException;
+import java.util.Map;
+
+/**
+ * A local capability exposed to the model (e.g., reading a file, listing a
+ * directory, or running a permissioned terminal command).
+ *
+ * <p>All filesystem and shell tools default to {@link #requiresApproval()} =
+ * {@code true} so Ecco always asks the user {@code [y/N]} before executing.
+ */
+public interface Tool {
+
+    String name();
+
+    String description();
+
+    ToolDefinition definition();
+
+    default boolean requiresApproval() {
+        return true;
+    }
+
+    /**
+     * Concise, human-readable description shown when asking the user for approval.
+     */
+    String describeAction(Map<String, String> arguments);
+
+    /**
+     * Runs the tool and returns bounded plain-text output suitable for returning
+     * inside a local model's {@code num_ctx} window.
+     */
+    String execute(Map<String, String> arguments) throws IOException;
+}

@@ -37,23 +37,31 @@ class ModelProfileTest {
     void mistralProfileAppliesAntiFreezeTuningOn8GbMacAndScalesUpOnLargerMachines() {
         MistralLocalProfile profile = new MistralLocalProfile();
 
-        ModelInferenceOptions on8Gb = profile.inferenceOptions(MAC_M2_8GB);
-        assertEquals(2048, on8Gb.numCtx());
-        assertEquals(0, on8Gb.numGpu());
-        assertEquals(4, on8Gb.numThread());
-        assertEquals(128, on8Gb.numBatch());
-        assertEquals(true, on8Gb.lowVram());
-        assertEquals(true, on8Gb.useMmap());
-        assertEquals("2m", on8Gb.keepAlive());
-        assertEquals(1536, profile.recommendedMaxMemoryTokens(on8Gb));
+        // 7B Mistral stays strictly on CPU mmap (num_gpu=0) on 8 GB Macs.
+        ModelInferenceOptions mistral7bOn8Gb = profile.inferenceOptions("mistral", MAC_M2_8GB);
+        assertEquals(2048, mistral7bOn8Gb.numCtx());
+        assertEquals(0, mistral7bOn8Gb.numGpu());
+        assertEquals(4, mistral7bOn8Gb.numThread());
+        assertEquals(128, mistral7bOn8Gb.numBatch());
+        assertEquals(true, mistral7bOn8Gb.lowVram());
+        assertEquals(true, mistral7bOn8Gb.useMmap());
+        assertEquals("2m", mistral7bOn8Gb.keepAlive());
+        assertEquals(0.3, mistral7bOn8Gb.temperature());
+        assertEquals(1536, profile.recommendedMaxMemoryTokens(mistral7bOn8Gb));
 
-        ModelInferenceOptions on16Gb = profile.inferenceOptions(MAC_16GB);
+        // 3B Ministral (~2.15 GB) safely uses light partial Metal GPU offload (num_gpu=8) on M2.
+        ModelInferenceOptions ministral3bOn8Gb = profile.inferenceOptions(
+                MistralLocalProfile.RECOMMENDED_MODEL, MAC_M2_8GB);
+        assertEquals(8, ministral3bOn8Gb.numGpu());
+        assertEquals(0.3, ministral3bOn8Gb.temperature());
+
+        ModelInferenceOptions on16Gb = profile.inferenceOptions("mistral", MAC_16GB);
         assertEquals(4096, on16Gb.numCtx());
         assertNull(on16Gb.numGpu());
         assertEquals(256, on16Gb.numBatch());
         assertEquals(false, on16Gb.lowVram());
 
-        ModelInferenceOptions on32Gb = profile.inferenceOptions(WORKSTATION_32GB);
+        ModelInferenceOptions on32Gb = profile.inferenceOptions("mistral", WORKSTATION_32GB);
         assertEquals(8192, on32Gb.numCtx());
         assertNull(on32Gb.numGpu());
         assertEquals(512, on32Gb.numBatch());

@@ -31,6 +31,15 @@ public interface ModelProfile {
     ModelInferenceOptions inferenceOptions(HardwareProfile hardware);
 
     /**
+     * Computes hardware-aware inference options tailored to a specific model tag
+     * (for example, allowing light partial Metal GPU offload on a 3B model while
+     * keeping a 7B model strictly on CPU {@code mmap} on an 8 GB Mac).
+     */
+    default ModelInferenceOptions inferenceOptions(String modelName, HardwareProfile hardware) {
+        return inferenceOptions(hardware);
+    }
+
+    /**
      * Recommended session-memory token budget that stays comfortably inside
      * {@code options.numCtx()}, reserving headroom for the model's reply so the
      * backend does not silently truncate the prompt.

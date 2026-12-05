@@ -22,7 +22,9 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -91,7 +93,7 @@ public class OllamaModelClient implements ModelClient {
 
     public ModelInferenceOptions resolveOptions(String modelName) {
         ModelProfile profile = profileRegistry.resolve(modelName);
-        return profile.inferenceOptions(hardwareProfile).withOverrides(userOverrides);
+        return profile.inferenceOptions(modelName, hardwareProfile).withOverrides(userOverrides);
     }
 
     @Override
@@ -232,9 +234,20 @@ public class OllamaModelClient implements ModelClient {
             Consumer<String> tokenConsumer,
             CancellationToken cancellationToken)
             throws IOException {
+        return chatWithTools(modelName, messages, List.of(), tokenConsumer, cancellationToken).content();
+    }
+
+    @Override
+    public ChatTurnResult chatWithTools(
+            String modelName,
+            List<ChatMessage> messages,
+            List<ToolDefinition> tools,
+            Consumer<String> tokenConsumer,
+            CancellationToken cancellationToken)
+            throws IOException {
         CancellationToken token = cancellationToken == null ? CancellationToken.none() : cancellationToken;
         if (token.isCancelled()) {
-            return "";
+            return new ChatTurnResult("", List.of(), ChatMetrics.empty());
         }
 
         ModelInferenceOptions resolvedOptions = resolveOptions(modelName);
@@ -267,7 +280,18 @@ public class OllamaModelClient implements ModelClient {
             if (resolvedOptions.useMmap() != null) {
                 options.addProperty("use_mmap", resolvedOptions.useMmap());
             }
+            if (resolvedOptions.temperature() != null) {
+                options.addProperty("temperature", resolvedOptions.temperature());
+            }
             payload.add("options", options);
+        }
+
+        if (tools != null && !tools.isEmpty()) {
+            JsonArray toolArray = new JsonArray();
+            for (ToolDefinition tool : tools) {
+                toolArray.add(tool.toOllamaToolJson());
+            }
+            payload.add("tools", toolArray);
         }
 
         JsonArray messageArray = new JsonArray();
@@ -275,6 +299,22 @@ public class OllamaModelClient implements ModelClient {
             JsonObject msgObj = new JsonObject();
             msgObj.addProperty("role", msg.role().apiValue());
             msgObj.addProperty("content", msg.content());
+            if (!msg.toolCalls().isEmpty()) {
+                JsonArray tcArray = new JsonArray();
+                for (ToolCall tc : msg.toolCalls()) {
+                    JsonObject fn = new JsonObject();
+                    fn.addProperty("name", tc.name());
+                    JsonObject args = new JsonObject();
+                    for (Map.Entry<String, String> entry : tc.arguments().entrySet()) {
+                        args.addProperty(entry.getKey(), entry.getValue());
+                    }
+                    fn.add("arguments", args);
+                    JsonObject tcObj = new JsonObject();
+                    tcObj.add("function", fn);
+                    tcArray.add(tcObj);
+                }
+                msgObj.add("tool_calls", tcArray);
+            }
             messageArray.add(msgObj);
         }
         payload.add("messages", messageArray);
@@ -287,7 +327,7 @@ public class OllamaModelClient implements ModelClient {
 
         HttpResponse<InputStream> response = sendCancellable(request, token);
         if (response == null) {
-            return "";
+            return new ChatTurnResult("", List.of(), ChatMetrics.empty());
         }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             String errorBody = readAll(response.body());
@@ -298,6 +338,9 @@ public class OllamaModelClient implements ModelClient {
         token.onCancel(() -> closeQuietly(bodyStream));
 
         StringBuilder fullReply = new StringBuilder();
+        List<ToolCall> toolCalls = new ArrayList<>();
+        ChatMetrics metrics = ChatMetrics.empty();
+
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(bodyStream, StandardCharsets.UTF_8))) {
             String line;
@@ -318,18 +361,82 @@ public class OllamaModelClient implements ModelClient {
                             tokenConsumer.accept(piece);
                         }
                     }
+                    if (msg.has("tool_calls") && msg.get("tool_calls").isJsonArray()) {
+                        parseToolCalls(msg.getAsJsonArray("tool_calls"), toolCalls);
+                    }
                 }
                 if (chunk.has("done") && chunk.get("done").getAsBoolean()) {
+                    metrics = parseMetrics(chunk);
                     break;
                 }
             }
         } catch (IOException e) {
             if (token.isCancelled()) {
-                return fullReply.toString();
+                return new ChatTurnResult(fullReply.toString(), toolCalls, metrics);
             }
             throw e;
         }
-        return fullReply.toString();
+        return new ChatTurnResult(fullReply.toString(), toolCalls, metrics);
+    }
+
+    private static void parseToolCalls(JsonArray array, List<ToolCall> target) {
+        for (JsonElement element : array) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject obj = element.getAsJsonObject();
+            JsonObject fn = obj.has("function") && obj.get("function").isJsonObject()
+                    ? obj.getAsJsonObject("function")
+                    : obj;
+            if (!fn.has("name") || fn.get("name").isJsonNull()) {
+                continue;
+            }
+            String name = fn.get("name").getAsString();
+            Map<String, String> args = new LinkedHashMap<>();
+            if (fn.has("arguments")) {
+                JsonElement argsEl = fn.get("arguments");
+                JsonObject argsObj = null;
+                if (argsEl.isJsonObject()) {
+                    argsObj = argsEl.getAsJsonObject();
+                } else if (argsEl.isJsonPrimitive() && argsEl.getAsJsonPrimitive().isString()) {
+                    try {
+                        JsonElement parsed = JsonParser.parseString(argsEl.getAsString());
+                        if (parsed.isJsonObject()) {
+                            argsObj = parsed.getAsJsonObject();
+                        }
+                    } catch (RuntimeException ignored) {
+                        // Malformed arguments JSON; leave empty map.
+                    }
+                }
+                if (argsObj != null) {
+                    for (Map.Entry<String, JsonElement> entry : argsObj.entrySet()) {
+                        JsonElement val = entry.getValue();
+                        if (val != null && !val.isJsonNull()) {
+                            args.put(entry.getKey(),
+                                    val.isJsonPrimitive() ? val.getAsString() : val.toString());
+                        }
+                    }
+                }
+            }
+            target.add(new ToolCall(name, args));
+        }
+    }
+
+    private static ChatMetrics parseMetrics(JsonObject chunk) {
+        int promptTokens = getInt(chunk, "prompt_eval_count");
+        int outputTokens = getInt(chunk, "eval_count");
+        long promptDur = getLong(chunk, "prompt_eval_duration");
+        long evalDur = getLong(chunk, "eval_duration");
+        long loadDur = getLong(chunk, "load_duration");
+        return new ChatMetrics(promptTokens, outputTokens, promptDur, evalDur, loadDur);
+    }
+
+    private static int getInt(JsonObject obj, String key) {
+        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsInt() : 0;
+    }
+
+    private static long getLong(JsonObject obj, String key) {
+        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsLong() : 0L;
     }
 
     @Override

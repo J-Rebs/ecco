@@ -20,6 +20,7 @@ public record CliConfig(
         Path storageDir,
         String provider,
         String model,
+        String thinkModel,
         String host,
         String apiKey,
         Integer maxMemoryTokensOverride,
@@ -32,18 +33,20 @@ public record CliConfig(
 
     public static final String DEFAULT_PROVIDER = ModelClientFactory.PROVIDER_OLLAMA;
     public static final String DEFAULT_MODEL = MistralLocalProfile.RECOMMENDED_MODEL;
+    public static final String DEFAULT_THINK_MODEL = MistralLocalProfile.RECOMMENDED_THINK_MODEL;
     public static final String DEFAULT_STORAGE_DIR = "./ecco-chats";
     public static final int DEFAULT_MAX_MEMORY_TOKENS = 4096;
     public static final int DEFAULT_MAX_MEMORY_MESSAGES = 40;
     public static final String DEFAULT_SYSTEM_PROMPT =
-            "You are Ecco, a helpful command-line AI assistant.";
+            "You are Ecco, a concise, direct local command-line AI assistant. "
+                    + "Reply in English unless asked otherwise. Be accurate and brief.";
 
     public CliConfig {
         inferenceOverrides = inferenceOverrides == null ? ModelInferenceOptions.empty() : inferenceOverrides;
         initialFiles = initialFiles == null ? List.of() : List.copyOf(initialFiles);
     }
 
-    /** Convenience constructor for callers/tests that do not specify initial files or autoStart flags. */
+    /** Convenience constructor for callers/tests that do not specify thinkModel, initial files, or autoStart flags. */
     public CliConfig(
             Path storageDir,
             String provider,
@@ -55,7 +58,7 @@ public record CliConfig(
             ModelInferenceOptions inferenceOverrides,
             String systemPrompt,
             boolean showHelp) {
-        this(storageDir, provider, model, host, apiKey, maxMemoryTokensOverride,
+        this(storageDir, provider, model, DEFAULT_THINK_MODEL, host, apiKey, maxMemoryTokensOverride,
                 maxMemoryMessages, inferenceOverrides, systemPrompt, List.of(), true, showHelp);
     }
 
@@ -68,6 +71,7 @@ public record CliConfig(
         Path storageDir = envStorage != null ? expandPath(envStorage) : null;
         String provider = firstNonBlank(env.get("ECCO_PROVIDER"), DEFAULT_PROVIDER);
         String model = firstNonBlank(env.get("ECCO_MODEL"), DEFAULT_MODEL);
+        String thinkModel = firstNonBlank(env.get("ECCO_THINK_MODEL"), DEFAULT_THINK_MODEL);
         String host = firstNonBlank(env.get("ECCO_HOST"), env.get("ECCO_OLLAMA_HOST"));
         String apiKey = env.get("ECCO_API_KEY");
         String systemPrompt = firstNonBlank(env.get("ECCO_SYSTEM_PROMPT"), DEFAULT_SYSTEM_PROMPT);
@@ -79,6 +83,8 @@ public record CliConfig(
         Integer numGpu = envNumGpu != null ? parseNonNegativeInt(envNumGpu, "ECCO_NUM_GPU") : null;
         String envNumThread = firstNonBlank(env.get("ECCO_NUM_THREAD"));
         Integer numThread = envNumThread != null ? parsePositiveInt(envNumThread, "ECCO_NUM_THREAD") : null;
+        String envTemp = firstNonBlank(env.get("ECCO_TEMPERATURE"));
+        Double temperature = envTemp != null ? parseTemperature(envTemp, "ECCO_TEMPERATURE") : null;
         List<Path> initialFiles = new ArrayList<>();
         boolean autoStartRuntime = true;
         boolean showHelp = false;
@@ -90,6 +96,7 @@ public record CliConfig(
                 case "-s", "--storage" -> storageDir = expandPath(requireValue(args, ++i, arg));
                 case "-p", "--provider" -> provider = requireValue(args, ++i, arg);
                 case "-m", "--model" -> model = requireValue(args, ++i, arg);
+                case "--think-model" -> thinkModel = requireValue(args, ++i, arg);
                 case "-f", "--file" -> initialFiles.add(expandPath(requireValue(args, ++i, arg)));
                 case "--host" -> host = requireValue(args, ++i, arg);
                 case "--api-key" -> apiKey = requireValue(args, ++i, arg);
@@ -100,6 +107,7 @@ public record CliConfig(
                 case "--num-ctx" -> numCtx = parsePositiveInt(requireValue(args, ++i, arg), arg);
                 case "--num-gpu" -> numGpu = parseNonNegativeInt(requireValue(args, ++i, arg), arg);
                 case "--num-thread" -> numThread = parsePositiveInt(requireValue(args, ++i, arg), arg);
+                case "--temperature" -> temperature = parseTemperature(requireValue(args, ++i, arg), arg);
                 case "--no-autostart" -> autoStartRuntime = false;
                 default -> throw new IllegalArgumentException("Unknown argument: " + arg + " (use --help for usage)");
             }
@@ -110,12 +118,13 @@ public record CliConfig(
         }
 
         ModelInferenceOptions inferenceOverrides = new ModelInferenceOptions(
-                numCtx, numGpu, numThread, null, null, null, null);
+                numCtx, numGpu, numThread, null, null, null, null, temperature);
 
         return new CliConfig(
                 storageDir,
                 provider,
                 model,
+                thinkModel,
                 host,
                 apiKey,
                 maxTokensOverride,
@@ -132,6 +141,7 @@ public record CliConfig(
                 resolvedStorageDir,
                 provider,
                 model,
+                thinkModel,
                 host,
                 apiKey,
                 maxMemoryTokensOverride,
@@ -141,6 +151,10 @@ public record CliConfig(
                 initialFiles,
                 autoStartRuntime,
                 showHelp);
+    }
+
+    public Double temperature() {
+        return inferenceOverrides.temperature();
     }
 
     public Path resolvedStorageDir() {
@@ -193,7 +207,8 @@ public record CliConfig(
                   -s, --storage <dir>       Folder for sessions and context files (default: %s or $ECCO_STORAGE_DIR)
                   -f, --file <path>         Attach a file or directory to examine at startup (repeatable)
                   -p, --provider <name>     Model backend: %s (default: %s or $ECCO_PROVIDER)
-                  -m, --model <name>        Model to pull/use (default: %s or $ECCO_MODEL)
+                  -m, --model <name>        Fast local model to pull/use (default: %s or $ECCO_MODEL)
+                      --think-model <name>  Deeper local model for automatic/manual think relay (default: %s or $ECCO_THINK_MODEL)
                       --host <url>          Model server URL (default depends on provider, or $ECCO_HOST)
                       --api-key <key>       Optional API key for OpenAI-compatible endpoints (or $ECCO_API_KEY)
                       --system <text>       System prompt text (or $ECCO_SYSTEM_PROMPT)
@@ -203,6 +218,7 @@ public record CliConfig(
                       --num-ctx <n>         Override local context window tokens (default: auto-tuned per model/RAM, or $ECCO_NUM_CTX)
                       --num-gpu <n>         Override GPU layers offloaded (0 = CPU-only mmap; default: auto-tuned, or $ECCO_NUM_GPU)
                       --num-thread <n>      Override CPU thread count (default: auto-tuned, or $ECCO_NUM_THREAD)
+                      --temperature <f>     Override sampling temperature 0.0-2.0 (default: 0.3 for Mistral, or $ECCO_TEMPERATURE)
                       --no-autostart        Do not auto-start a local Ollama server process
                   -h, --help                Show this help message
                 """.formatted(
@@ -210,6 +226,7 @@ public record CliConfig(
                 String.join(", ", ModelClientFactory.supportedProviders()),
                 DEFAULT_PROVIDER,
                 DEFAULT_MODEL,
+                DEFAULT_THINK_MODEL,
                 DEFAULT_MAX_MEMORY_TOKENS,
                 DEFAULT_MAX_MEMORY_MESSAGES);
     }
@@ -259,6 +276,18 @@ public record CliConfig(
             return parsed;
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(flag + " must be a valid integer, got: " + value, e);
+        }
+    }
+
+    private static double parseTemperature(String value, String flag) {
+        try {
+            double parsed = Double.parseDouble(value);
+            if (Double.isNaN(parsed) || parsed < 0.0 || parsed > 2.0) {
+                throw new IllegalArgumentException(flag + " must be between 0.0 and 2.0, got: " + value);
+            }
+            return parsed;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(flag + " must be a valid number, got: " + value, e);
         }
     }
 }

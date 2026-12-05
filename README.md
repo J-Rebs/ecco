@@ -42,9 +42,15 @@ That's it—`./ecco` builds `target/ecco-cli.jar` if needed, quietly starts loca
   - `/files` and `/drop [path|all]` — view attached files and free context tokens when done.
 - **Let Ecco create & reuse its own context files** (`./ecco-chats/context/*.md`):
   - Ecco auto-creates `./ecco-chats/context/ecco-context.md` (plain Markdown you can edit by hand) and logs examined files.
+  - **3-tier local memory**: recent turns stay in `SessionMemory`; evicted turns fold automatically into a **scrolling summary** (or `/compact` to rewrite it cleanly); past sessions and context files are searchable via pure-Java **BM25 `/recall <keywords>`** (zero extra RAM, automatically recalls relevant snippets on each turn).
   - `/context save <name>` (or `/summarize <name>`) — asks the model to distill your chat and examined files into `./ecco-chats/context/<name>.md` and pins it into memory.
   - `/remember <note>` — saves a quick durable bullet note directly to `ecco-context.md`.
   - `/context`, `/context load <name>`, `/context unload [name|all]` — list, load, or unpin context files across sessions.
+- **Permissioned local tools (`y/N` approval)**:
+  - Ecco can request to `read_file`, `list_files`, or `run_command` (e.g., `curl` web lookups, `git status`, `mvn test`)—**never silently**: it always shows the exact action and asks `Allow? [y/N]` (default `N`), with a 15s timeout and truncated output. Manage with `/tools [on|off]`.
+- **Automatic local deep-think relay & live progress bar**:
+  - For hard coding/reasoning tasks, the fast 3B local model can automatically hand off to a deeper local model (`--think-model`, default `mistral` 7B)—unloading 3B first, thinking with 7B safely via CPU `mmap`, then unloading 7B and returning (or trigger manually anytime with `/think <question>`).
+  - Displays a calm single-line progress bar (`reading` → `writing reply`) and then renders the complete answer in one formatted block (clean headings, bold, code gutters, bullets, and a `tok/s` footer—toggle raw streaming anytime with `/stream on|off`).
 
 Run `./ecco --help` for all CLI flags, type `/help` inside a session for interactive commands, or press **`Ctrl+C`** while Ecco is replying to interrupt mid-response without exiting (press `Ctrl+C` at the `you >` prompt to exit cleanly).
 

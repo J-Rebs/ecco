@@ -7,6 +7,8 @@ import com.ecco.model.ModelClientFactory;
 import com.ecco.runtime.LocalRuntime;
 import com.ecco.runtime.OllamaLocalRuntime;
 import com.ecco.storage.PlainTextSessionStore;
+import com.ecco.ui.ProgressVisualizer;
+import com.ecco.ui.ReplyRenderer;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -69,12 +71,16 @@ public final class Main {
         try {
             PlainTextSessionStore store = new PlainTextSessionStore(storageDir);
             ContextFileStore contextStore = new ContextFileStore(storageDir);
+            FileInspector fileInspector = new FileInspector();
             ChatCli cli = new ChatCli(
                     config,
                     modelClient,
                     store,
                     contextStore,
-                    new FileInspector(),
+                    fileInspector,
+                    ChatCli.defaultToolRegistry(fileInspector),
+                    ProgressVisualizer.auto(out),
+                    ReplyRenderer.auto(),
                     localRuntime,
                     in,
                     out);

@@ -34,6 +34,11 @@ public final class MistralLocalProfile implements ModelProfile {
      */
     public static final String RECOMMENDED_MODEL =
             "hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M";
+    /**
+     * Default heavier local thinker model used by automatic/manual think relays.
+     */
+    public static final String RECOMMENDED_THINK_MODEL = "mistral";
+    public static final double DEFAULT_TEMPERATURE = 0.3;
 
     @Override
     public String profileName() {
@@ -58,17 +63,26 @@ public final class MistralLocalProfile implements ModelProfile {
 
     @Override
     public ModelInferenceOptions inferenceOptions(HardwareProfile hardware) {
+        return inferenceOptions(RECOMMENDED_THINK_MODEL, hardware);
+    }
+
+    @Override
+    public ModelInferenceOptions inferenceOptions(String modelName, HardwareProfile hardware) {
         if (hardware.isConstrainedMemory()) {
-            // 8 GB unified-memory Macs: keep weights pageable via CPU mmap (num_gpu=0)
-            // so macOS never runs out of wired RAM, and run on P-cores only.
+            // On 8 GB Macs:
+            // - 3B Ministral (~2.15 GB) safely offloads 8 layers (~650 MB wired) to
+            //   Apple Silicon Metal GPU for a big speedup while keeping most layers pageable.
+            // - 7B+ Mistral (~4.1 GB) stays strictly on CPU mmap (num_gpu=0) so it never freezes.
+            int numGpu = (hardware.appleSilicon() && isCompact3bModel(modelName)) ? 8 : 0;
             return new ModelInferenceOptions(
                     2048,
-                    0,
+                    numGpu,
                     hardware.recommendedCpuThreads(),
                     128,
                     true,
                     true,
-                    "2m");
+                    "2m",
+                    DEFAULT_TEMPERATURE);
         }
         if (hardware.isModerateMemory()) {
             // ~16 GB machines: Metal/GPU acceleration fits comfortably with a 4K context cap.
@@ -79,7 +93,8 @@ public final class MistralLocalProfile implements ModelProfile {
                     256,
                     false,
                     true,
-                    "5m");
+                    "5m",
+                    DEFAULT_TEMPERATURE);
         }
         // 24 GB+ machines: full GPU speed and wider context.
         return new ModelInferenceOptions(
@@ -89,6 +104,15 @@ public final class MistralLocalProfile implements ModelProfile {
                 512,
                 false,
                 true,
-                "5m");
+                "5m",
+                DEFAULT_TEMPERATURE);
+    }
+
+    private static boolean isCompact3bModel(String modelName) {
+        if (modelName == null) {
+            return false;
+        }
+        String lower = modelName.toLowerCase();
+        return lower.contains("ministral") && lower.contains("3b");
     }
 }

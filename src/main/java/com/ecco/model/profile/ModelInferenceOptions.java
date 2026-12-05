@@ -16,7 +16,8 @@ public record ModelInferenceOptions(
         Integer numBatch,
         Boolean lowVram,
         Boolean useMmap,
-        String keepAlive) {
+        String keepAlive,
+        Double temperature) {
 
     public ModelInferenceOptions {
         if (numCtx != null && numCtx <= 0) {
@@ -31,10 +32,25 @@ public record ModelInferenceOptions(
         if (numBatch != null && numBatch <= 0) {
             throw new IllegalArgumentException("numBatch must be positive, got: " + numBatch);
         }
+        if (temperature != null && (temperature < 0.0 || temperature > 2.0)) {
+            throw new IllegalArgumentException("temperature must be between 0.0 and 2.0, got: " + temperature);
+        }
+    }
+
+    /** Convenience 7-arg constructor without temperature for existing callers/tests. */
+    public ModelInferenceOptions(
+            Integer numCtx,
+            Integer numGpu,
+            Integer numThread,
+            Integer numBatch,
+            Boolean lowVram,
+            Boolean useMmap,
+            String keepAlive) {
+        this(numCtx, numGpu, numThread, numBatch, lowVram, useMmap, keepAlive, null);
     }
 
     public static ModelInferenceOptions empty() {
-        return new ModelInferenceOptions(null, null, null, null, null, null, null);
+        return new ModelInferenceOptions(null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -52,7 +68,8 @@ public record ModelInferenceOptions(
                 overrides.numBatch != null ? overrides.numBatch : this.numBatch,
                 overrides.lowVram != null ? overrides.lowVram : this.lowVram,
                 overrides.useMmap != null ? overrides.useMmap : this.useMmap,
-                overrides.keepAlive != null ? overrides.keepAlive : this.keepAlive);
+                overrides.keepAlive != null ? overrides.keepAlive : this.keepAlive,
+                overrides.temperature != null ? overrides.temperature : this.temperature);
     }
 
     public boolean hasOptionsObjectFields() {
@@ -61,7 +78,8 @@ public record ModelInferenceOptions(
                 || numThread != null
                 || numBatch != null
                 || lowVram != null
-                || useMmap != null;
+                || useMmap != null
+                || temperature != null;
     }
 
     public String summary() {
@@ -70,13 +88,16 @@ public record ModelInferenceOptions(
             parts.add("num_ctx=" + numCtx);
         }
         if (numGpu != null) {
-            parts.add(numGpu == 0 ? "num_gpu=0 (CPU mmap)" : "num_gpu=" + numGpu);
+            parts.add(numGpu == 0 ? "num_gpu=0 (CPU mmap)" : "num_gpu=" + numGpu + " (hybrid Metal)");
         }
         if (numThread != null) {
             parts.add("threads=" + numThread);
         }
         if (numBatch != null) {
             parts.add("batch=" + numBatch);
+        }
+        if (temperature != null) {
+            parts.add("temp=" + temperature);
         }
         if (Boolean.TRUE.equals(lowVram)) {
             parts.add("low_vram");

@@ -3,14 +3,28 @@ package com.ecco;
 import com.ecco.context.ContextFileStore;
 import com.ecco.context.FileInspector;
 import com.ecco.context.FileInspector.FileSnapshot;
+import com.ecco.context.LocalMemoryIndex;
+import com.ecco.context.LocalMemoryIndex.SearchHit;
+import com.ecco.context.ScrollingContextManager;
 import com.ecco.memory.SessionMemory;
 import com.ecco.model.CancellationToken;
 import com.ecco.model.ChatMessage;
 import com.ecco.model.ChatMessage.Role;
+import com.ecco.model.ChatTurnResult;
 import com.ecco.model.ModelClient;
 import com.ecco.model.ModelClient.PullProgress;
+import com.ecco.model.ToolCall;
+import com.ecco.model.ToolDefinition;
 import com.ecco.runtime.LocalRuntime;
 import com.ecco.storage.PlainTextSessionStore;
+import com.ecco.tools.ListFilesTool;
+import com.ecco.tools.ReadFileTool;
+import com.ecco.tools.RunCommandTool;
+import com.ecco.tools.Tool;
+import com.ecco.tools.ToolRegistry;
+import com.ecco.ui.ProgressVisualizer;
+import com.ecco.ui.ProgressVisualizer.PhaseHandle;
+import com.ecco.ui.ReplyRenderer;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -20,8 +34,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -37,19 +54,29 @@ import java.util.regex.Pattern;
 public class ChatCli {
 
     private static final Pattern LINE_RANGE_PATTERN = Pattern.compile("^(\\d+)-(\\d+)$");
+    private static final int MAX_TOOL_STEPS = 3;
+    private static final int REPLY_BUDGET_TOKENS = 512;
 
     private final CliConfig config;
     private final ModelClient modelClient;
     private final PlainTextSessionStore store;
     private final ContextFileStore contextStore;
     private final FileInspector fileInspector;
+    private final LocalMemoryIndex memoryIndex;
+    private final ToolRegistry toolRegistry;
+    private final ProgressVisualizer visualizer;
+    private final ReplyRenderer replyRenderer;
     private final LocalRuntime localRuntime;
     private final BufferedReader in;
     private final PrintWriter out;
 
     private String currentModel;
+    private String thinkModel;
+    private boolean toolsEnabled = true;
+    private boolean streamMode = false;
     private SessionMemory memory;
     private Path currentSessionFile;
+    private final ScrollingContextManager scrollingContext = new ScrollingContextManager();
     private final Map<String, FileSnapshot> attachedFiles = new LinkedHashMap<>();
     private final Map<String, String> loadedContexts = new LinkedHashMap<>();
     private final AtomicReference<CancellationToken> activeRequest = new AtomicReference<>();
@@ -72,21 +99,60 @@ public class ChatCli {
             LocalRuntime localRuntime,
             BufferedReader in,
             PrintWriter out) {
+        this(
+                config,
+                modelClient,
+                store,
+                contextStore,
+                fileInspector,
+                defaultToolRegistry(fileInspector),
+                new ProgressVisualizer(out, false),
+                new ReplyRenderer(false),
+                localRuntime,
+                in,
+                out);
+    }
+
+    public ChatCli(
+            CliConfig config,
+            ModelClient modelClient,
+            PlainTextSessionStore store,
+            ContextFileStore contextStore,
+            FileInspector fileInspector,
+            ToolRegistry toolRegistry,
+            ProgressVisualizer visualizer,
+            ReplyRenderer replyRenderer,
+            LocalRuntime localRuntime,
+            BufferedReader in,
+            PrintWriter out) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.modelClient = Objects.requireNonNull(modelClient, "modelClient must not be null");
         this.store = Objects.requireNonNull(store, "store must not be null");
         this.contextStore = Objects.requireNonNull(contextStore, "contextStore must not be null");
         this.fileInspector = Objects.requireNonNull(fileInspector, "fileInspector must not be null");
+        this.memoryIndex = new LocalMemoryIndex(store, contextStore);
+        this.toolRegistry = Objects.requireNonNull(toolRegistry, "toolRegistry must not be null");
+        this.visualizer = Objects.requireNonNull(visualizer, "visualizer must not be null");
+        this.replyRenderer = Objects.requireNonNull(replyRenderer, "replyRenderer must not be null");
         this.localRuntime = localRuntime;
         this.in = Objects.requireNonNull(in, "in must not be null");
         this.out = Objects.requireNonNull(out, "out must not be null");
         this.currentModel = config.model();
+        this.thinkModel = config.thinkModel();
         int initialMemoryTokens = config.resolveMaxMemoryTokens(
                 modelClient.recommendedMaxMemoryTokens(currentModel));
         this.memory = new SessionMemory(
                 config.systemPrompt(),
                 initialMemoryTokens,
                 config.maxMemoryMessages());
+    }
+
+    public static ToolRegistry defaultToolRegistry(FileInspector inspector) {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new ReadFileTool(inspector));
+        registry.register(new ListFilesTool(inspector));
+        registry.register(new RunCommandTool());
+        return registry;
     }
 
     public String activeModel() {
@@ -282,33 +348,119 @@ public class ChatCli {
     private void handleUserMessage(String userInput) {
         ChatMessage userMessage = ChatMessage.of(Role.USER, userInput);
         memory.add(userMessage);
+        foldEvictedIntoScrollingSummary();
         try {
             store.appendMessage(currentSessionFile, userMessage);
         } catch (IOException e) {
             out.println("[warn] Could not save user message to disk: " + e.getMessage());
         }
 
-        out.print("\necco > ");
-        out.flush();
+        // KV-cache-friendly Tier-3 recall: inject matching past snippets right before the
+        // latest user turn so index 0 (system + pinned context) stays cache-stable.
+        List<ChatMessage> turnMessages = buildTurnMessagesWithRecall(userInput);
 
         CancellationToken cancellation = new CancellationToken();
         activeRequest.set(cancellation);
         try {
-            String reply = modelClient.chat(currentModel, memory.getContextMessages(), token -> {
-                out.print(token);
+            boolean canRelay = canUseThinkRelay();
+            List<ToolDefinition> toolDefs = toolsEnabled
+                    ? toolRegistry.definitions(canRelay, thinkModel)
+                    : List.of();
+
+            String finalReply = "";
+            for (int step = 0; step <= MAX_TOOL_STEPS; step++) {
+                if (cancellation.isCancelled()) {
+                    break;
+                }
+                List<ToolDefinition> activeDefs = (step < MAX_TOOL_STEPS) ? toolDefs : List.of();
+                int estPromptTokens = estimateMessagesTokens(turnMessages);
+
+                AtomicBoolean printedHeader = new AtomicBoolean(false);
+                ChatTurnResult result;
+                double elapsedSec;
+                try (PhaseHandle phase = visualizer.startThinking("ecco", currentModel, estPromptTokens)) {
+                    result = modelClient.chatWithTools(
+                            currentModel,
+                            turnMessages,
+                            activeDefs,
+                            piece -> {
+                                if (streamMode) {
+                                    if (printedHeader.compareAndSet(false, true)) {
+                                        phase.clearForOutput();
+                                        out.print("\necco > ");
+                                    }
+                                    out.print(piece);
+                                    out.flush();
+                                } else {
+                                    phase.onTokenChunk();
+                                }
+                            },
+                            cancellation);
+                    elapsedSec = phase.elapsedSeconds();
+                }
+
+                if (cancellation.isCancelled()) {
+                    finalReply = result.content();
+                    if (!streamMode && !finalReply.isBlank()) {
+                        out.print(replyRenderer.renderReply("ecco (interrupted)", finalReply, "interrupted"));
+                    } else {
+                        out.println("\n[interrupted]");
+                    }
+                    out.flush();
+                    break;
+                }
+
+                if (result.hasToolCalls() && step < MAX_TOOL_STEPS) {
+                    if (printedHeader.get()) {
+                        out.println();
+                    }
+
+                    // Check for automatic local deep-think relay handoff first.
+                    Optional<ToolCall> relayCall = result.toolCalls().stream()
+                            .filter(tc -> ToolRegistry.ESCALATE_TO_THINKER_TOOL.equals(tc.name()))
+                            .findFirst();
+                    if (relayCall.isPresent() && canRelay) {
+                        String brief = relayCall.get().arg("problem_brief");
+                        String reason = relayCall.get().arg("reason");
+                        if (brief.isBlank()) {
+                            brief = userInput;
+                        }
+                        finalReply = executeDeepThinkRelay(brief, reason, userInput, cancellation);
+                        break;
+                    }
+
+                    // Handle permissioned local tools (file reads, dir listings, terminal commands).
+                    turnMessages.add(ChatMessage.assistantToolCalls(result.content(), result.toolCalls()));
+                    for (ToolCall call : result.toolCalls()) {
+                        String toolOutput = runPermissionedTool(call);
+                        turnMessages.add(ChatMessage.toolResult(toolOutput));
+                    }
+                    continue;
+                }
+
+                finalReply = result.content();
+                String footer = result.metrics().hasData()
+                        ? visualizer.formatReplyFooter(currentModel, result.metrics(), REPLY_BUDGET_TOKENS, elapsedSec)
+                        : "";
+                if (streamMode) {
+                    if (!printedHeader.get() && !finalReply.isBlank()) {
+                        out.print("\necco > " + finalReply);
+                    }
+                    out.println();
+                    if (!footer.isEmpty()) {
+                        out.println(footer);
+                    }
+                } else if (!finalReply.isBlank()) {
+                    out.print(replyRenderer.renderReply("ecco", finalReply, stripBrackets(footer)));
+                }
                 out.flush();
-            }, cancellation);
-
-            if (cancellation.isCancelled()) {
-                out.println("\n[interrupted]");
-            } else {
-                out.println();
+                break;
             }
-            out.flush();
 
-            if (!reply.isBlank()) {
-                ChatMessage assistantMessage = ChatMessage.of(Role.ASSISTANT, reply);
+            if (!finalReply.isBlank()) {
+                ChatMessage assistantMessage = ChatMessage.of(Role.ASSISTANT, finalReply);
                 memory.add(assistantMessage);
+                foldEvictedIntoScrollingSummary();
                 try {
                     store.appendMessage(currentSessionFile, assistantMessage);
                 } catch (IOException e) {
@@ -325,6 +477,238 @@ public class ChatCli {
         } finally {
             activeRequest.compareAndSet(cancellation, null);
         }
+    }
+
+    private List<ChatMessage> buildTurnMessagesWithRecall(String userInput) {
+        List<ChatMessage> base = new ArrayList<>(memory.getContextMessages());
+        if (base.isEmpty()) {
+            return base;
+        }
+        try {
+            List<SearchHit> hits = memoryIndex.search(userInput, currentSessionFile, 2, 700);
+            if (!hits.isEmpty()) {
+                StringBuilder recalled = new StringBuilder("[Recalled from past local memory]\n");
+                List<String> sources = new ArrayList<>();
+                for (SearchHit hit : hits) {
+                    recalled.append("- (").append(hit.source()).append(") ").append(hit.snippet()).append("\n");
+                    if (!sources.contains(hit.source())) {
+                        sources.add(hit.source());
+                    }
+                }
+                out.println("[recall] Pulled " + hits.size() + " snippet(s) from " + String.join(", ", sources));
+                out.flush();
+
+                int lastIdx = base.size() - 1;
+                ChatMessage last = base.get(lastIdx);
+                if (last.role() == Role.USER) {
+                    base.set(lastIdx, ChatMessage.of(
+                            Role.USER,
+                            recalled + "\nUser question: " + last.content()));
+                }
+            }
+        } catch (IOException ignored) {
+            // Non-fatal: continue without Tier-3 recall.
+        }
+        return base;
+    }
+
+    private String runPermissionedTool(ToolCall call) {
+        Optional<Tool> maybeTool = toolRegistry.find(call.name());
+        if (maybeTool.isEmpty()) {
+            return "[error] Unknown tool: " + call.name();
+        }
+        Tool tool = maybeTool.get();
+
+        if (tool.requiresApproval()) {
+            out.println("\n[tool request] Ecco wants to:");
+            out.println("  " + tool.describeAction(call.arguments()).replace("\n", "\n  "));
+            out.print("Allow? [y/N] > ");
+            out.flush();
+            try {
+                String answer = in.readLine();
+                boolean approved = answer != null
+                        && (answer.trim().equalsIgnoreCase("y") || answer.trim().equalsIgnoreCase("yes"));
+                if (!approved) {
+                    out.println("[tool] Denied by user.");
+                    out.flush();
+                    return "User declined permission to run tool '" + tool.name()
+                            + "'. Answer directly without running it.";
+                }
+            } catch (IOException e) {
+                return "[error] Could not read user confirmation: " + e.getMessage();
+            }
+        }
+
+        try {
+            String output = tool.execute(call.arguments());
+            out.println("[tool] " + tool.name() + " completed (" + output.length() + " chars).");
+            out.flush();
+            return output;
+        } catch (IOException e) {
+            String err = "[error] Tool '" + tool.name() + "' failed: " + e.getMessage();
+            out.println(err);
+            out.flush();
+            return err;
+        }
+    }
+
+    private String executeDeepThinkRelay(
+            String problemBrief,
+            String reason,
+            String originalQuestion,
+            CancellationToken cancellation) throws IOException {
+        if (thinkModel == null || thinkModel.isBlank()) {
+            return "";
+        }
+        if (!modelClient.isModelAvailable(thinkModel)) {
+            out.println("\n[relay] Deep thinker '" + thinkModel + "' is not installed locally "
+                    + "(pull it with `ollama pull " + thinkModel + "` or set `--think-model`). "
+                    + "Answering with " + currentModel + " instead.");
+            out.flush();
+            return fallbackDirectAnswer(originalQuestion, cancellation);
+        }
+
+        out.println("\n[relay 1/3] Handing off to local deep thinker: " + thinkModel
+                + (reason.isBlank() ? "" : " (" + reason + ")"));
+        out.println("            Unloading " + ProgressVisualizer.shortModelName(currentModel) + " to free RAM...");
+        out.flush();
+
+        String fastModel = currentModel;
+        unloadModelQuietly(fastModel);
+
+        List<ChatMessage> deepMessages = new ArrayList<>();
+        StringBuilder deepSystem = new StringBuilder(
+                "You are Ecco's deeper local reasoning model. Think carefully and give an accurate, "
+                        + "concise, well-verified answer in English.");
+        if (!memory.pinnedContext().isEmpty()) {
+            deepSystem.append("\n\n").append(memory.pinnedContext());
+        }
+        deepMessages.add(ChatMessage.of(Role.SYSTEM, deepSystem.toString()));
+        deepMessages.add(ChatMessage.of(Role.USER,
+                "Distilled problem brief: " + problemBrief + "\n\nOriginal user question: " + originalQuestion));
+
+        out.println("[relay 2/3] Thinking with " + thinkModel + " (" + modelClient.tuningDescription(thinkModel) + ")");
+        out.flush();
+
+        AtomicBoolean printedHeader = new AtomicBoolean(false);
+        ChatTurnResult deepResult;
+        double elapsedSec;
+        try (PhaseHandle phase = visualizer.startThinking(
+                "deep think", thinkModel, estimateMessagesTokens(deepMessages))) {
+            deepResult = modelClient.chatWithTools(
+                    thinkModel,
+                    deepMessages,
+                    List.of(),
+                    piece -> {
+                        if (streamMode) {
+                            if (printedHeader.compareAndSet(false, true)) {
+                                phase.clearForOutput();
+                                out.print("\necco (deep think · " + thinkModel + ") > ");
+                            }
+                            out.print(piece);
+                            out.flush();
+                        } else {
+                            phase.onTokenChunk();
+                        }
+                    },
+                    cancellation);
+            elapsedSec = phase.elapsedSeconds();
+        } finally {
+            unloadModelQuietly(thinkModel);
+        }
+
+        if (cancellation.isCancelled()) {
+            if (!streamMode && !deepResult.content().isBlank()) {
+                out.print(replyRenderer.renderReply(
+                        "ecco · deep think (" + thinkModel + ", interrupted)",
+                        deepResult.content(),
+                        "interrupted"));
+            } else {
+                out.println("\n[interrupted]");
+            }
+        } else {
+            String footer = deepResult.metrics().hasData()
+                    ? visualizer.formatReplyFooter(thinkModel, deepResult.metrics(), REPLY_BUDGET_TOKENS, elapsedSec)
+                    : "";
+            if (streamMode) {
+                if (!printedHeader.get() && !deepResult.content().isBlank()) {
+                    out.print("\necco (deep think · " + thinkModel + ") > " + deepResult.content());
+                }
+                out.println();
+                if (!footer.isEmpty()) {
+                    out.println(footer);
+                }
+            } else if (!deepResult.content().isBlank()) {
+                out.print(replyRenderer.renderReply(
+                        "ecco · deep think (" + thinkModel + ")",
+                        deepResult.content(),
+                        stripBrackets(footer)));
+            }
+        }
+        out.println("[relay 3/3] Unloaded " + thinkModel + " — back to "
+                + ProgressVisualizer.shortModelName(fastModel) + ".");
+        out.flush();
+
+        if (currentSessionFile != null) {
+            try {
+                store.appendNote(currentSessionFile, "Deep think relay via " + thinkModel);
+            } catch (IOException ignored) {
+                // Non-fatal log note.
+            }
+        }
+        return deepResult.content();
+    }
+
+    private String fallbackDirectAnswer(String question, CancellationToken cancellation) throws IOException {
+        List<ChatMessage> fallbackMsgs = memory.getContextMessages();
+        AtomicBoolean printedHeader = new AtomicBoolean(false);
+        ChatTurnResult result;
+        double elapsedSec;
+        try (PhaseHandle phase = visualizer.startThinking(
+                "thinking", currentModel, estimateMessagesTokens(fallbackMsgs))) {
+            result = modelClient.chatWithTools(
+                    currentModel,
+                    fallbackMsgs,
+                    List.of(),
+                    piece -> {
+                        if (printedHeader.compareAndSet(false, true)) {
+                            phase.clearForOutput();
+                            out.print("\necco > ");
+                        }
+                        out.print(piece);
+                        out.flush();
+                    },
+                    cancellation);
+            elapsedSec = phase.elapsedSeconds();
+        }
+        out.println();
+        if (result.metrics().hasData()) {
+            out.println(visualizer.formatReplyFooter(
+                    currentModel, result.metrics(), REPLY_BUDGET_TOKENS, elapsedSec));
+        }
+        out.flush();
+        return result.content();
+    }
+
+    private boolean canUseThinkRelay() {
+        return thinkModel != null
+                && !thinkModel.isBlank()
+                && !thinkModel.equalsIgnoreCase(currentModel);
+    }
+
+    private void foldEvictedIntoScrollingSummary() {
+        List<ChatMessage> evicted = memory.drainEvictedMessages();
+        if (scrollingContext.foldEvicted(evicted)) {
+            refreshPinnedContext();
+        }
+    }
+
+    private static int estimateMessagesTokens(List<ChatMessage> messages) {
+        int total = 0;
+        for (ChatMessage msg : messages) {
+            total += SessionMemory.estimateTokens(msg);
+        }
+        return total;
     }
 
     private boolean handleCommand(String commandLine) throws IOException {
@@ -347,8 +731,15 @@ public class ChatCli {
             case "/memory" -> printMemoryStatus();
             case "/clear" -> {
                 memory.clear();
-                out.println("Cleared in-session memory (text file on disk is unchanged).");
+                scrollingContext.clear();
+                refreshPinnedContext();
+                out.println("Cleared in-session memory and scrolling summary (files on disk are unchanged).");
             }
+            case "/compact" -> handleCompactCommand();
+            case "/recall" -> handleRecallCommand(argument);
+            case "/think" -> handleThinkCommand(argument);
+            case "/tools" -> handleToolsCommand(argument);
+            case "/stream" -> handleStreamCommand(argument);
             case "/file", "/read" -> handleFileCommand(argument);
             case "/files" -> listAttachedFiles();
             case "/drop" -> handleDropCommand(argument);
@@ -365,6 +756,8 @@ public class ChatCli {
 
     private void startNewSession() throws IOException {
         memory.clear();
+        scrollingContext.clear();
+        refreshPinnedContext();
         currentSessionFile = store.createSession(currentModel);
         out.println("Started new session: " + currentSessionFile.getFileName());
         out.flush();
@@ -428,9 +821,153 @@ public class ChatCli {
         out.println("Messages     : " + memory.messageCount() + " / " + memory.maxMessages());
         out.println("Est. tokens  : ~" + memory.estimatedTokens() + " / " + memory.maxTokens()
                 + " (" + memory.remainingPercent() + "% left, ~" + memory.remainingTokens() + " tokens)");
-        out.println("Evicted msgs : " + memory.evictedCount());
+        out.println("Evicted msgs : " + memory.evictedCount()
+                + (scrollingContext.isEmpty() ? "" : " (folded into scrolling summary)"));
         out.println("Attached     : " + (attachedFiles.isEmpty() ? "(none)" : String.join(", ", attachedFiles.keySet())));
         out.println("Context files: " + (loadedContexts.isEmpty() ? "(none)" : String.join(", ", loadedContexts.keySet())));
+        out.println("Think relay  : " + (canUseThinkRelay() ? thinkModel + " (auto + /think)" : "(same as active model)"));
+        out.println("Local tools  : " + (toolsEnabled ? "enabled (y/N approval required)" : "disabled"));
+    }
+
+    private void handleThinkCommand(String question) {
+        if (question.isEmpty()) {
+            out.println("Usage: /think <question>  (deep local thinker: " + thinkModel + ")");
+            return;
+        }
+        ChatMessage userMessage = ChatMessage.of(Role.USER, question);
+        memory.add(userMessage);
+        foldEvictedIntoScrollingSummary();
+        try {
+            store.appendMessage(currentSessionFile, userMessage);
+        } catch (IOException e) {
+            out.println("[warn] Could not save user message to disk: " + e.getMessage());
+        }
+
+        CancellationToken cancellation = new CancellationToken();
+        activeRequest.set(cancellation);
+        try {
+            String reply = executeDeepThinkRelay(question, "requested via /think", question, cancellation);
+            if (!reply.isBlank()) {
+                ChatMessage assistantMessage = ChatMessage.of(Role.ASSISTANT, reply);
+                memory.add(assistantMessage);
+                foldEvictedIntoScrollingSummary();
+                try {
+                    store.appendMessage(currentSessionFile, assistantMessage);
+                } catch (IOException e) {
+                    out.println("[warn] Could not save assistant reply to disk: " + e.getMessage());
+                }
+            }
+        } catch (IOException e) {
+            if (cancellation.isCancelled()) {
+                out.println("\n[interrupted]");
+            } else {
+                out.println("\n[error] Deep think failed: " + e.getMessage());
+            }
+            out.flush();
+        } finally {
+            activeRequest.compareAndSet(cancellation, null);
+        }
+    }
+
+    private void handleCompactCommand() {
+        if (memory.messageCount() == 0 && scrollingContext.isEmpty()) {
+            out.println("Nothing to compact yet.");
+            return;
+        }
+        out.println("Compacting working memory into scrolling summary...");
+        out.flush();
+
+        List<ChatMessage> prompt = new ArrayList<>(memory.getContextMessages());
+        prompt.add(ChatMessage.of(Role.USER,
+                "Summarize the key facts, decisions, and current task from our conversation in "
+                        + "4-6 short bullet points (under 150 words). Plain Markdown bullets only."));
+
+        CancellationToken cancellation = new CancellationToken();
+        activeRequest.set(cancellation);
+        try (PhaseHandle phase = visualizer.startThinking(
+                "compacting", currentModel, estimateMessagesTokens(prompt))) {
+            ChatTurnResult result = modelClient.chatWithTools(
+                    currentModel, prompt, List.of(), null, cancellation);
+            phase.clearForOutput();
+            if (cancellation.isCancelled() || result.content().isBlank()) {
+                out.println("[interrupted — memory unchanged]");
+                return;
+            }
+            scrollingContext.replaceWithCompactedSummary(result.content());
+            memory.clear();
+            refreshPinnedContext();
+            out.println("Compacted conversation into scrolling summary (" + memory.remainingPercent() + "% context left).");
+        } catch (IOException e) {
+            out.println("[error] Could not compact memory: " + e.getMessage());
+        } finally {
+            activeRequest.compareAndSet(cancellation, null);
+        }
+    }
+
+    private void handleRecallCommand(String query) {
+        if (query.isEmpty()) {
+            out.println("Usage: /recall <keywords>  (searches past sessions & context files via local BM25)");
+            return;
+        }
+        try {
+            List<SearchHit> hits = memoryIndex.search(query, currentSessionFile, 5, 1600);
+            if (hits.isEmpty()) {
+                out.println("No past memory matches found for: " + query);
+                return;
+            }
+            out.println("Top local memory matches for '" + query + "':");
+            for (SearchHit hit : hits) {
+                out.println(String.format(Locale.US, "  - [%s | score %.2f] %s",
+                        hit.source(), hit.score(), hit.snippet()));
+            }
+        } catch (IOException e) {
+            out.println("[error] Local memory search failed: " + e.getMessage());
+        }
+    }
+
+    private void handleToolsCommand(String argument) {
+        if (argument.equalsIgnoreCase("on")) {
+            toolsEnabled = true;
+            out.println("Enabled permissioned local tools & automatic think relay.");
+            return;
+        }
+        if (argument.equalsIgnoreCase("off")) {
+            toolsEnabled = false;
+            out.println("Disabled local tools & automatic think relay.");
+            return;
+        }
+        out.println("Local tools: " + (toolsEnabled ? "enabled" : "disabled") + " (use `/tools on` or `/tools off`)");
+        for (Tool tool : toolRegistry.registeredTools()) {
+            out.println("  - " + tool.name() + " (asks y/N): " + tool.description());
+        }
+        if (canUseThinkRelay()) {
+            out.println("  - " + ToolRegistry.ESCALATE_TO_THINKER_TOOL
+                    + " (automatic): hands hard tasks to local `" + thinkModel + "` and returns.");
+        }
+    }
+
+    private void handleStreamCommand(String argument) {
+        if (argument.equalsIgnoreCase("on")) {
+            streamMode = true;
+        } else if (argument.equalsIgnoreCase("off")) {
+            streamMode = false;
+        } else {
+            streamMode = !streamMode;
+        }
+        out.println(streamMode
+                ? "Reply display: raw token streaming (use `/stream off` for formatted block replies)."
+                : "Reply display: formatted block replies (use `/stream on` for raw token streaming).");
+    }
+
+    private static String stripBrackets(String footer) {
+        if (footer == null || footer.isBlank()) {
+            return "";
+        }
+        String trimmed = footer.trim();
+        if (trimmed.startsWith("[") && trimmed.endsWith("]") && trimmed.length() > 2) {
+            return trimmed.substring(1, trimmed.length() - 1);
+        }
+        return trimmed;
     }
 
     private void handleFileCommand(String argument) {
@@ -684,6 +1221,9 @@ public class ChatCli {
 
     private void refreshPinnedContext() {
         StringBuilder sb = new StringBuilder();
+        if (!scrollingContext.isEmpty()) {
+            sb.append(scrollingContext.renderSection()).append("\n\n");
+        }
         if (!loadedContexts.isEmpty()) {
             sb.append("## Loaded Context Files\n");
             for (Map.Entry<String, String> entry : loadedContexts.entrySet()) {
@@ -785,6 +1325,9 @@ public class ChatCli {
         out.println("========================================");
         out.println("Provider: " + modelClient.providerName());
         out.println("Model   : " + currentModel);
+        if (canUseThinkRelay()) {
+            out.println("Thinker : " + thinkModel + " (automatic relay + /think)");
+        }
         out.println("Host    : " + modelClient.endpoint());
         out.println("Storage : " + store.storageDir());
         out.println("Context : " + contextStore.contextDir());
@@ -802,6 +1345,11 @@ public class ChatCli {
         out.println("""
                 Commands:
                   /help                      Show this help message
+                  /think <question>          Hand off directly to the deeper local thinking model
+                  /compact                   Compress conversation into scrolling summary to reclaim context
+                  /recall <keywords>         Search past sessions & context files via local BM25
+                  /tools [on|off]            Show or toggle permissioned local tools & auto think relay
+                  /stream [on|off]           Toggle formatted block replies (default) vs raw token streaming
                   /file <path> [a-b] [q]     Inspect a file/dir (optional line range & question; alias: /read)
                   /files                     List files currently attached to context
                   /drop [path|all]           Detach file(s) to free context tokens
