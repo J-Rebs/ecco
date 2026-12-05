@@ -37,7 +37,7 @@ class ModelProfileTest {
     void mistralProfileAppliesAntiFreezeTuningOn8GbMacAndScalesUpOnLargerMachines() {
         MistralLocalProfile profile = new MistralLocalProfile();
 
-        // 7B Mistral stays strictly on CPU mmap (num_gpu=0) on 8 GB Macs.
+        // 7B Mistral stays strictly on CPU mmap (num_gpu=0, num_ctx=2048) on 8 GB Macs.
         ModelInferenceOptions mistral7bOn8Gb = profile.inferenceOptions("mistral", MAC_M2_8GB);
         assertEquals(2048, mistral7bOn8Gb.numCtx());
         assertEquals(0, mistral7bOn8Gb.numGpu());
@@ -47,13 +47,15 @@ class ModelProfileTest {
         assertEquals(true, mistral7bOn8Gb.useMmap());
         assertEquals("2m", mistral7bOn8Gb.keepAlive());
         assertEquals(0.3, mistral7bOn8Gb.temperature());
-        assertEquals(1536, profile.recommendedMaxMemoryTokens(mistral7bOn8Gb));
+        assertEquals(1136, profile.recommendedMaxMemoryTokens(mistral7bOn8Gb));
 
-        // 3B Ministral (~2.15 GB) safely uses light partial Metal GPU offload (num_gpu=8) on M2.
+        // 3B Ministral (~2.15 GB) safely uses num_ctx=4096 + light Metal GPU offload (num_gpu=8) on M2.
         ModelInferenceOptions ministral3bOn8Gb = profile.inferenceOptions(
                 MistralLocalProfile.RECOMMENDED_MODEL, MAC_M2_8GB);
+        assertEquals(4096, ministral3bOn8Gb.numCtx());
         assertEquals(8, ministral3bOn8Gb.numGpu());
         assertEquals(0.3, ministral3bOn8Gb.temperature());
+        assertEquals(3184, profile.recommendedMaxMemoryTokens(ministral3bOn8Gb));
 
         ModelInferenceOptions on16Gb = profile.inferenceOptions("mistral", MAC_16GB);
         assertEquals(4096, on16Gb.numCtx());

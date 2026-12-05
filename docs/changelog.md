@@ -20,8 +20,10 @@ A concise log of architectural changes and local-inference experiments as Ecco e
      - Multicolor Markdown: `#`/`##`/`###` heading hierarchy, **bold**, *italic*, ~~strikethrough~~, highlighted `inline code`, clickable OSC-8 links, purple `┃` blockquotes, Unicode box-drawn tables, and syntax-highlighted fenced code blocks.
      - Native HTML rendering: handles HTML fragments (`<h1>`–`<h3>`, `<p>`, `<b>`/`<i>`, `<ul>`/`<ol>`/`<li>`, `<table>`, `<blockquote>`, `<a href>`, `<span style="color:...">`, and HTML entities) while leaving fenced ` ```html ` code blocks untouched as literal highlighted source code.
      - Color-coded `you [ctx X% left] >` prompt (green ≥ 50%, yellow 20–49%, red < 20%) and `/stream [on|off]` toggle.
-5. **Local Speed & Quality Tuning**:
-   - Tuned `MistralLocalProfile` per model size on 8 GB Apple Silicon Macs: `Ministral-3-3B` (~2.15 GB) uses light hybrid Metal GPU offload (`num_gpu=8`, ~650 MB wired) for faster replies while 7B `mistral` stays strictly on CPU `mmap` (`num_gpu=0`).
+5. **Local Speed & Quality Tuning + Temporal-Aware Recall Fixes**:
+   - Tuned `MistralLocalProfile` per model size on 8 GB Apple Silicon Macs: `Ministral-3-3B` (~2.15 GB, GQA 4×) uses `num_ctx=4096` (~210 MB KV cache) + light hybrid Metal GPU offload (`num_gpu=8`, ~650 MB wired) for ~12–14 tok/s replies with plenty of room for tool outputs and diagrams, while 7B `mistral` stays at `num_ctx=2048` + CPU `mmap` (`num_gpu=0`).
+   - Reserved ~400 tokens for native tool JSON schemas plus 512 tokens for replies inside `ModelProfile.recommendedMaxMemoryTokens` so `you [ctx X% left] >` accurately reflects remaining room before Ollama truncates.
+   - Upgraded `LocalMemoryIndex` to **temporal-aware BM25**: parses natural time cues (`today`, `yesterday`, `last night`, `last week`, `YYYY-MM-DD`) to boost matching-time memories, stamps recalled snippets with relative local timestamps (`yesterday 07:40`), and enforces a strict `autoRecall` relevance threshold so generic follow-ups never pull distracting unrelated chats.
    - Added `--temperature` (default `0.3` for Mistral) and a tighter English-first default system prompt to cut rambling and small-model code typos.
 
 ## 2026-12-04 — Hyper-Tuning Ecco for Local Mistral on 8 GB Apple Silicon

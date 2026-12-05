@@ -41,13 +41,14 @@ public interface ModelProfile {
 
     /**
      * Recommended session-memory token budget that stays comfortably inside
-     * {@code options.numCtx()}, reserving headroom for the model's reply so the
-     * backend does not silently truncate the prompt.
+     * {@code options.numCtx()}, reserving headroom for both native tool JSON
+     * schemas (~400 tokens) and the model's reply (~512 tokens) so Ollama does
+     * not silently truncate mid-response.
      */
     default int recommendedMaxMemoryTokens(ModelInferenceOptions options) {
         int ctx = options.numCtx() != null ? options.numCtx() : 2048;
-        int replyReserve = Math.min(512, ctx / 4);
-        return Math.max(256, ctx - replyReserve);
+        int reserve = Math.min(912, ctx / 2);
+        return Math.max(256, ctx - reserve);
     }
 
     /**

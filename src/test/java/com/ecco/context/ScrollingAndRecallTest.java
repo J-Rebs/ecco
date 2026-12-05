@@ -9,6 +9,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -67,5 +69,47 @@ class ScrollingAndRecallTest {
         assertFalse(hwHits.isEmpty());
         assertTrue(hwHits.get(0).source().contains("mac-specs.md"));
         assertTrue(hwHits.get(0).snippet().contains("performance cores"));
+    }
+
+    @Test
+    void temporalCuesBoostMatchingDayAndAutoRecallRejectsGenericNoise() throws IOException {
+        PlainTextSessionStore sessionStore = new PlainTextSessionStore(tempDir);
+        ContextFileStore contextStore = new ContextFileStore(tempDir);
+
+        Instant now = Instant.parse("2026-12-05T16:00:00Z");
+        Instant yesterday = Instant.parse("2026-12-04T14:00:00Z");
+        Instant todayMorning = Instant.parse("2026-12-05T14:00:00Z");
+
+        Path oldSession = tempDir.resolve("session-2026-12-04_08-00-00.txt");
+        sessionStore.appendMessage(oldSession, new ChatMessage(
+                Role.USER, "Talk about kubernetes pods", yesterday));
+        sessionStore.appendMessage(oldSession, new ChatMessage(
+                Role.ASSISTANT, "Yesterday kubernetes deployment used replicas.", yesterday));
+
+        Path todaySession = tempDir.resolve("session-2026-12-05_08-00-00.txt");
+        sessionStore.appendMessage(todaySession, new ChatMessage(
+                Role.USER, "Talk about kubernetes pods", todayMorning));
+        sessionStore.appendMessage(todaySession, new ChatMessage(
+                Role.ASSISTANT, "Today kubernetes deployment uses helm charts.", todayMorning));
+
+        LocalMemoryIndex index = new LocalMemoryIndex(sessionStore, contextStore, ZoneOffset.UTC);
+
+        // Explicit "yesterday" cue must rank yesterday's matching chat above today's identical keywords.
+        List<SearchHit> yesterdayHits = index.searchAt(
+                "what did we say about kubernetes yesterday?", null, 2, 800, now, false);
+        assertEquals(2, yesterdayHits.size());
+        assertTrue(yesterdayHits.get(0).snippet().contains("Yesterday kubernetes"));
+        assertTrue(yesterdayHits.get(0).timeLabel().startsWith("yesterday"));
+
+        // Explicit "today" cue must rank today's chat first.
+        List<SearchHit> todayHits = index.searchAt(
+                "what did we say about kubernetes today?", null, 2, 800, now, false);
+        assertTrue(todayHits.get(0).snippet().contains("Today kubernetes"));
+        assertTrue(todayHits.get(0).timeLabel().startsWith("today"));
+
+        // Generic conversational follow-up must NOT trigger distracting auto-recall!
+        List<SearchHit> noisyAuto = index.searchAt(
+                "you got cutoff? do you need a larger reply window?", null, 2, 800, now, true);
+        assertTrue(noisyAuto.isEmpty());
     }
 }

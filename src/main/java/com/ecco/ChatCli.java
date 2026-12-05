@@ -485,17 +485,17 @@ public class ChatCli {
             return base;
         }
         try {
-            List<SearchHit> hits = memoryIndex.search(userInput, currentSessionFile, 2, 700);
+            List<SearchHit> hits = memoryIndex.autoRecall(userInput, currentSessionFile, 2, 700);
             if (!hits.isEmpty()) {
-                StringBuilder recalled = new StringBuilder("[Recalled from past local memory]\n");
-                List<String> sources = new ArrayList<>();
+                StringBuilder recalled = new StringBuilder(
+                        "[Optional past memory snippets — use ONLY if directly relevant to the user's current question]\n");
+                List<String> labels = new ArrayList<>();
                 for (SearchHit hit : hits) {
-                    recalled.append("- (").append(hit.source()).append(") ").append(hit.snippet()).append("\n");
-                    if (!sources.contains(hit.source())) {
-                        sources.add(hit.source());
-                    }
+                    recalled.append("- [").append(hit.timeLabel()).append(" · ").append(hit.source()).append("] ")
+                            .append(hit.snippet()).append("\n");
+                    labels.add(hit.source() + " (" + hit.timeLabel() + ")");
                 }
-                out.println("[recall] Pulled " + hits.size() + " snippet(s) from " + String.join(", ", sources));
+                out.println("[recall] Pulled " + hits.size() + " snippet(s) from " + String.join(", ", labels));
                 out.flush();
 
                 int lastIdx = base.size() - 1;
@@ -503,7 +503,7 @@ public class ChatCli {
                 if (last.role() == Role.USER) {
                     base.set(lastIdx, ChatMessage.of(
                             Role.USER,
-                            recalled + "\nUser question: " + last.content()));
+                            recalled + "\nCurrent user question: " + last.content()));
                 }
             }
         } catch (IOException ignored) {
@@ -917,8 +917,8 @@ public class ChatCli {
             }
             out.println("Top local memory matches for '" + query + "':");
             for (SearchHit hit : hits) {
-                out.println(String.format(Locale.US, "  - [%s | score %.2f] %s",
-                        hit.source(), hit.score(), hit.snippet()));
+                out.println(String.format(Locale.US, "  - [%s · %s | score %.2f] %s",
+                        hit.timeLabel(), hit.source(), hit.score(), hit.snippet()));
             }
         } catch (IOException e) {
             out.println("[error] Local memory search failed: " + e.getMessage());
