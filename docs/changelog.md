@@ -4,6 +4,17 @@ A concise log of architectural changes and local-inference experiments as Ecco e
 
 ## 2026-12-05 — 100%-Local 3-Tier Context, Permissioned Tools, Automatic Think Relay, & Progress Visualizer
 
+### Extensible Plugin System & Path Resolution Fix
+- **One-shot path resolution (`ProjectIndexer` + `ReadFileTool`)**:
+  - `ProjectIndexer` now formats indexed paths relative to the working directory when indexing subdirectories (e.g., `src/main/java/...` instead of `main/java/...`), and `ReadFileTool` falls back to case-insensitive unique filename/suffix lookup across the workspace (reporting candidates cleanly when ambiguous) so prompts like `"read fileinspector.java"` succeed in a single turn.
+- **Drop-in Plugin Architecture (`com.ecco.tools.plugin` + `./plugins/*.json`)**:
+  - Added zero-compile declarative JSON command plugins (`JsonCommandTool` + `PluginLoader`) alongside a Java `ServiceLoader` SPI (`ToolPlugin`), managed live via `/plugins` (`list`, `reload`, `enable`, `disable`) and `--plugins <dir>`.
+  - Enforced strict Grug safety on plugins: mandatory `[y/N]` user approval, POSIX single-quote escaping on every `{{param}}` placeholder (preventing shell injection), closed `stdin`, bounded timeouts (`1–60s`), and output caps (`<= 2500` chars).
+  - Added active-schema budget tracking (`<= 7` recommended active tools on 3B models) so plugins can ship disabled by default (`plugins/git-recent-commits.json`) and be toggled on only when needed.
+- **`[Blog Topic]` "Build-Time Frontier × Run-Time Local" Hybridization (Compiling Intelligence into Local Tools)**:
+  - *Thesis:* A 3B model on an 8 GB laptop has limited raw world knowledge, **but** it is surprisingly strong at calling clean, deterministic tools and summarizing structured output. Instead of sending private data or API keys to the cloud at runtime, use a frontier coding model (Gemini, Claude, Antigravity) **at build time** to write sharp, bounded `./plugins/*.json` tools—then execute them **100% locally inside Ecco at runtime** with zero cloud dependency.
+  - *Key engineering nuance ("The 3B Schema Tax"):* You can't blindly load 30 plugins at once into a 3B model—each tool's JSON schema eats ~80–120 tokens per turn and routing accuracy degrades past ~6–8 simultaneous tools. Selective plugin activation (`/plugins enable|disable`) solves this cleanly.
+
 ### Grounding, Explicit Tool Scope Limits, & Smear-Proof Progress Fix
 - **Diagnosed & fixed blind Go codebase hallucination on `"index this project"`**:
   - Raised `FileInspector` directory depth from `3` → `7` so deep Java packages (`src/main/java/com/ecco/.../*.java`) aren't cut off before reaching source files.

@@ -106,10 +106,14 @@ public final class ProjectIndexer {
         boolean outputTruncated = hitFileCap[0];
         int listed = 0;
 
+        Path cwd = Path.of("").toAbsolutePath().normalize();
+        Path displayBase = (root.startsWith(cwd) && !root.equals(cwd)) ? cwd : root;
+
         for (Path rel : files) {
             Path full = root.resolve(rel);
+            Path displayPath = displayBase.relativize(full);
             String summary = summarizeSingleFile(full);
-            String line = "- `" + rel + "`" + (summary.isEmpty() ? "" : " — " + summary) + "\n";
+            String line = "- `" + displayPath + "`" + (summary.isEmpty() ? "" : " — " + summary) + "\n";
             if (sb.length() + line.length() > maxOutputChars - 120) {
                 outputTruncated = true;
                 break;

@@ -8,9 +8,14 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Permissioned local tool that reads a text file (or a line range) using
@@ -20,11 +25,21 @@ public final class ReadFileTool implements Tool {
 
     public static final String NAME = "read_file";
     private static final int MAX_TOOL_FILE_CHARS = 2000;
+    private static final int MAX_SEARCH_DEPTH = 7;
+    private static final Set<String> IGNORED_DIRS = Set.of(
+            ".git", "target", "build", "dist", "out", "node_modules",
+            ".idea", ".vscode", ".gradle", ".venv", "venv", "__pycache__", "ecco-chats");
 
     private final FileInspector inspector;
+    private final Path searchRoot;
 
     public ReadFileTool(FileInspector inspector) {
+        this(inspector, Path.of("").toAbsolutePath().normalize());
+    }
+
+    public ReadFileTool(FileInspector inspector, Path searchRoot) {
         this.inspector = Objects.requireNonNull(inspector, "inspector must not be null");
+        this.searchRoot = Objects.requireNonNull(searchRoot, "searchRoot must not be null");
     }
 
     @Override
@@ -79,11 +94,83 @@ public final class ReadFileTool implements Tool {
         if (rawPath.isEmpty()) {
             return "[error] Missing required argument: path";
         }
-        Path target = CliConfig.expandPath(rawPath);
+        Path target = resolveWithWorkspaceFallback(rawPath);
         Integer start = parseOptionalInt(arguments.get("start_line"));
         Integer end = parseOptionalInt(arguments.get("end_line"));
         FileSnapshot snap = inspector.inspect(target, start, end, MAX_TOOL_FILE_CHARS);
         return snap.toPromptBlock();
+    }
+
+    /**
+     * Resolves {@code rawPath} directly if it exists; otherwise searches the
+     * workspace for a case-insensitive filename or path-suffix match so requests
+     * like {@code "FileInspector.java"} or {@code "main/java/.../Foo.java"}
+     * succeed in a single turn when unambiguous.
+     */
+    Path resolveWithWorkspaceFallback(String rawPath) throws IOException {
+        Path direct = CliConfig.expandPath(rawPath);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path againstRoot = searchRoot.resolve(rawPath).normalize();
+        if (Files.exists(againstRoot)) {
+            return againstRoot;
+        }
+        if (!Files.isDirectory(searchRoot)) {
+            return direct;
+        }
+
+        String normalizedQuery = rawPath.replace('\\', '/').toLowerCase();
+        int slash = normalizedQuery.lastIndexOf('/');
+        String targetFileName = slash >= 0 ? normalizedQuery.substring(slash + 1) : normalizedQuery;
+
+        List<Path> matches = new ArrayList<>();
+        findMatchingFiles(searchRoot, 0, normalizedQuery, targetFileName, matches);
+
+        if (matches.size() == 1) {
+            return matches.get(0);
+        }
+        if (matches.size() > 1) {
+            List<String> rels = matches.stream()
+                    .limit(6)
+                    .map(p -> searchRoot.relativize(p).toString())
+                    .toList();
+            throw new IOException("Multiple files match '" + rawPath + "': " + String.join(", ", rels)
+                    + " — specify the exact path.");
+        }
+        return direct;
+    }
+
+    private void findMatchingFiles(
+            Path dir,
+            int depth,
+            String normalizedQuery,
+            String targetFileName,
+            List<Path> matches) throws IOException {
+        if (depth > MAX_SEARCH_DEPTH || matches.size() > 8) {
+            return;
+        }
+        List<Path> children;
+        try (Stream<Path> stream = Files.list(dir)) {
+            children = stream.toList();
+        }
+        for (Path child : children) {
+            if (Files.isSymbolicLink(child)) {
+                continue;
+            }
+            String name = child.getFileName().toString();
+            if (Files.isDirectory(child)) {
+                if (IGNORED_DIRS.contains(name) || name.startsWith(".")) {
+                    continue;
+                }
+                findMatchingFiles(child, depth + 1, normalizedQuery, targetFileName, matches);
+            } else if (Files.isRegularFile(child)) {
+                String relNorm = searchRoot.relativize(child).toString().replace('\\', '/').toLowerCase();
+                if (relNorm.endsWith(normalizedQuery) || name.equalsIgnoreCase(targetFileName)) {
+                    matches.add(child);
+                }
+            }
+        }
     }
 
     private static Integer parseOptionalInt(String raw) {

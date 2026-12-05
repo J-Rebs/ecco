@@ -12,35 +12,83 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Registry of local tools exposed to the model, plus the built-in schema for
- * the automatic local deep-think relay ({@value #ESCALATE_TO_THINKER_TOOL}).
+ * Registry of built-in and plugin tools exposed to the local model, with
+ * per-tool enable/disable controls to manage the "3B schema tax" (keeping only
+ * relevant tools active so JSON schemas don't bloat {@code num_ctx} or confuse
+ * small local models).
  */
 public final class ToolRegistry {
 
     public static final String ESCALATE_TO_THINKER_TOOL = "escalate_to_thinker";
+    /** Small 3B models route tools most reliably with <= 7 active schemas at once. */
+    public static final int RECOMMENDED_MAX_ACTIVE_TOOLS = 7;
 
-    private final Map<String, Tool> tools = new LinkedHashMap<>();
+    public record RegisteredTool(Tool tool, boolean enabled, String source) {
+        public boolean isPlugin() {
+            return source != null && !source.equals("built-in");
+        }
+    }
+
+    private final Map<String, RegisteredTool> entries = new LinkedHashMap<>();
 
     public void register(Tool tool) {
+        register(tool, true, "built-in");
+    }
+
+    public void register(Tool tool, boolean enabled, String source) {
         Objects.requireNonNull(tool, "tool must not be null");
-        tools.put(tool.name(), tool);
+        String src = (source == null || source.isBlank()) ? "built-in" : source;
+        entries.put(tool.name(), new RegisteredTool(tool, enabled, src));
+    }
+
+    public void removePluginEntries() {
+        entries.entrySet().removeIf(e -> e.getValue().isPlugin());
+    }
+
+    public boolean setEnabled(String name, boolean enabled) {
+        if (name == null) {
+            return false;
+        }
+        RegisteredTool existing = entries.get(name.trim());
+        if (existing == null) {
+            return false;
+        }
+        entries.put(existing.tool().name(), new RegisteredTool(existing.tool(), enabled, existing.source()));
+        return true;
     }
 
     public Optional<Tool> find(String name) {
         if (name == null) {
             return Optional.empty();
         }
-        return Optional.ofNullable(tools.get(name.trim()));
+        RegisteredTool entry = entries.get(name.trim());
+        return (entry != null && entry.enabled()) ? Optional.of(entry.tool()) : Optional.empty();
     }
 
     public List<Tool> registeredTools() {
-        return List.copyOf(tools.values());
+        return entries.values().stream().map(RegisteredTool::tool).toList();
+    }
+
+    public List<RegisteredTool> registeredEntries() {
+        return List.copyOf(entries.values());
+    }
+
+    public int activeToolCount() {
+        int count = 0;
+        for (RegisteredTool entry : entries.values()) {
+            if (entry.enabled()) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public List<ToolDefinition> definitions(boolean includeThinkRelay, String thinkModelName) {
         List<ToolDefinition> defs = new ArrayList<>();
-        for (Tool tool : tools.values()) {
-            defs.add(tool.definition());
+        for (RegisteredTool entry : entries.values()) {
+            if (entry.enabled()) {
+                defs.add(entry.tool().definition());
+            }
         }
         if (includeThinkRelay && thinkModelName != null && !thinkModelName.isBlank()) {
             defs.add(escalateToThinkerDefinition(thinkModelName));

@@ -25,6 +25,10 @@ import com.ecco.tools.ReadFileTool;
 import com.ecco.tools.RunCommandTool;
 import com.ecco.tools.Tool;
 import com.ecco.tools.ToolRegistry;
+import com.ecco.tools.ToolRegistry.RegisteredTool;
+import com.ecco.tools.plugin.PluginLoader;
+import com.ecco.tools.plugin.PluginLoader.LoadReport;
+import com.ecco.tools.plugin.ToolPlugin.ToolPluginContext;
 import com.ecco.ui.ProgressVisualizer;
 import com.ecco.ui.ProgressVisualizer.PhaseHandle;
 import com.ecco.ui.ReplyRenderer;
@@ -810,6 +814,7 @@ public class ChatCli {
             case "/think" -> handleThinkCommand(argument);
             case "/index" -> handleIndexCommand(argument);
             case "/tools" -> handleToolsCommand(argument);
+            case "/plugins" -> handlePluginsCommand(argument);
             case "/stream" -> handleStreamCommand(argument);
             case "/file", "/read" -> handleFileCommand(argument);
             case "/files" -> listAttachedFiles();
@@ -1027,15 +1032,91 @@ public class ChatCli {
             return;
         }
         out.println("Local tools: " + (toolsEnabled ? "enabled" : "disabled") + " (use `/tools on` or `/tools off`)");
+        printActiveToolBudgetNotice();
         out.println("All filesystem and shell tools require explicit [y/N] confirmation and state their limits:");
-        for (Tool tool : toolRegistry.registeredTools()) {
-            out.println("  - " + tool.name() + ": " + tool.description());
-            out.println("      Limits: " + tool.scopeAndLimits());
+        for (RegisteredTool entry : toolRegistry.registeredEntries()) {
+            String state = entry.enabled() ? "enabled" : "disabled";
+            out.println("  - " + entry.tool().name() + " [" + state + " · " + entry.source() + "]: "
+                    + entry.tool().description());
+            out.println("      Limits: " + entry.tool().scopeAndLimits());
         }
         if (canUseThinkRelay()) {
             out.println("  - " + ToolRegistry.ESCALATE_TO_THINKER_TOOL
-                    + " (automatic): hands complex reasoning to local `" + thinkModel + "` and returns.");
+                    + " [automatic · built-in]: hands complex reasoning to local `" + thinkModel + "` and returns.");
             out.println("      Limits: Reasoning only (cannot browse unseen files on its own; relies on gathered context).");
+        }
+    }
+
+    private void handlePluginsCommand(String argument) {
+        String[] parts = argument.isEmpty() ? new String[]{"list"} : argument.split("\\s+", 2);
+        String sub = parts[0].toLowerCase();
+        String target = parts.length > 1 ? parts[1].trim() : "";
+
+        switch (sub) {
+            case "list" -> {
+                out.println("Plugins directory: " + config.pluginsDir());
+                printActiveToolBudgetNotice();
+                List<RegisteredTool> plugins = toolRegistry.registeredEntries().stream()
+                        .filter(RegisteredTool::isPlugin)
+                        .toList();
+                if (plugins.isEmpty()) {
+                    out.println("  (no external plugins loaded — drop a `.json` manifest into `"
+                            + config.pluginsDir() + "` and run `/plugins reload`)");
+                } else {
+                    for (RegisteredTool p : plugins) {
+                        out.println("  - " + p.tool().name() + " ["
+                                + (p.enabled() ? "enabled" : "disabled") + " · " + p.source() + "]: "
+                                + p.tool().description());
+                        out.println("      Limits: " + p.tool().scopeAndLimits());
+                    }
+                }
+            }
+            case "reload" -> {
+                toolRegistry.removePluginEntries();
+                LoadReport report = new PluginLoader().loadAll(
+                        config.pluginsDir(),
+                        new ToolPluginContext(
+                                Path.of("").toAbsolutePath().normalize(),
+                                store.storageDir(),
+                                fileInspector,
+                                contextStore),
+                        toolRegistry);
+                out.println("Reloaded " + report.loadedCount() + " plugin tool(s) from " + config.pluginsDir());
+                for (String w : report.warnings()) {
+                    out.println("  [warn] " + w);
+                }
+                printActiveToolBudgetNotice();
+            }
+            case "enable", "on" -> toggleTool(target, true);
+            case "disable", "off" -> toggleTool(target, false);
+            default -> out.println("""
+                    Usage:
+                      /plugins                 List loaded plugins and active schema budget
+                      /plugins reload          Hot-reload ./plugins/*.json manifests without restarting
+                      /plugins enable <name>   Enable a tool/plugin for the current session
+                      /plugins disable <name>  Disable a tool/plugin to save context tokens""");
+        }
+    }
+
+    private void toggleTool(String name, boolean enable) {
+        if (name.isEmpty()) {
+            out.println("Usage: /plugins " + (enable ? "enable" : "disable") + " <tool-name>");
+            return;
+        }
+        if (toolRegistry.setEnabled(name, enable)) {
+            out.println((enable ? "Enabled" : "Disabled") + " tool: " + name);
+            printActiveToolBudgetNotice();
+        } else {
+            out.println("Unknown tool/plugin: " + name + " (run `/tools` to list all registered tools)");
+        }
+    }
+
+    private void printActiveToolBudgetNotice() {
+        int active = toolRegistry.activeToolCount() + (canUseThinkRelay() ? 1 : 0);
+        out.println("Active tool schemas: " + active + " (recommended <= "
+                + ToolRegistry.RECOMMENDED_MAX_ACTIVE_TOOLS + " on 3B models to avoid schema token bloat)");
+        if (active > ToolRegistry.RECOMMENDED_MAX_ACTIVE_TOOLS) {
+            out.println("  [tip] Disable unused tools with `/plugins disable <name>` to save context & improve 3B routing.");
         }
     }
 
@@ -1442,7 +1523,8 @@ public class ChatCli {
                   /think <question>          Hand off directly to the deeper local thinking model
                   /compact                   Compress conversation into scrolling summary to reclaim context
                   /recall <keywords>         Search past sessions & context files via local BM25
-                  /tools [on|off]            Show or toggle permissioned local tools & auto think relay
+                  /tools [on|off]            Show tools, scope limits, & toggle tool calling
+                  /plugins [reload|...]      List, hot-reload, or enable/disable ./plugins/*.json tools
                   /stream [on|off]           Toggle formatted block replies (default) vs raw token streaming
                   /file <path> [a-b] [q]     Inspect a file/dir (optional line range & question; alias: /read)
                   /files                     List files currently attached to context

@@ -7,6 +7,10 @@ import com.ecco.model.ModelClientFactory;
 import com.ecco.runtime.LocalRuntime;
 import com.ecco.runtime.OllamaLocalRuntime;
 import com.ecco.storage.PlainTextSessionStore;
+import com.ecco.tools.ToolRegistry;
+import com.ecco.tools.plugin.PluginLoader;
+import com.ecco.tools.plugin.PluginLoader.LoadReport;
+import com.ecco.tools.plugin.ToolPlugin.ToolPluginContext;
 import com.ecco.ui.ProgressVisualizer;
 import com.ecco.ui.ReplyRenderer;
 
@@ -72,13 +76,25 @@ public final class Main {
             PlainTextSessionStore store = new PlainTextSessionStore(storageDir);
             ContextFileStore contextStore = new ContextFileStore(storageDir);
             FileInspector fileInspector = new FileInspector();
+            ToolRegistry toolRegistry = ChatCli.defaultToolRegistry(fileInspector, contextStore);
+            LoadReport pluginReport = new PluginLoader().loadAll(
+                    config.pluginsDir(),
+                    new ToolPluginContext(
+                            Path.of("").toAbsolutePath().normalize(),
+                            storageDir,
+                            fileInspector,
+                            contextStore),
+                    toolRegistry);
+            for (String warning : pluginReport.warnings()) {
+                out.println("[plugin warn] " + warning);
+            }
             ChatCli cli = new ChatCli(
                     config,
                     modelClient,
                     store,
                     contextStore,
                     fileInspector,
-                    ChatCli.defaultToolRegistry(fileInspector, contextStore),
+                    toolRegistry,
                     ProgressVisualizer.auto(out),
                     ReplyRenderer.auto(),
                     localRuntime,

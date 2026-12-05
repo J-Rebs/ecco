@@ -1,0 +1,16 @@
+{
+  "name": "git_recent_commits",
+  "description": "Show the most recent git commits (short hash and title) in the current repository.",
+  "scopeAndLimits": "Read-only one-line git commit history; does not inspect file diffs",
+  "enabled": false,
+  "timeoutSeconds": 10,
+  "maxOutputChars": 1200,
+  "commandTemplate": "git log -n {{count}} --oneline",
+  "parameters": {
+    "count": "Number of recent commits to show (e.g. 5)."
+  },
+  "required": [],
+  "defaults": {
+    "count": "5"
+  }
+}

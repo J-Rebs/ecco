@@ -4,6 +4,10 @@ import com.ecco.context.ContextFileStore;
 import com.ecco.context.FileInspector;
 import com.ecco.context.ProjectIndexer;
 import com.ecco.model.ToolDefinition;
+import com.ecco.tools.plugin.JsonCommandTool;
+import com.ecco.tools.plugin.PluginLoader;
+import com.ecco.tools.plugin.PluginLoader.LoadReport;
+import com.ecco.tools.plugin.ToolPlugin.ToolPluginContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -103,5 +107,69 @@ class LocalToolsTest {
         assertTrue(cmdTool.safetyWarning(Map.of("command", "curl -I https://example.com")).isEmpty());
         assertFalse(cmdTool.safetyWarning(Map.of("command", "rm -rf build")).isEmpty());
         assertFalse(cmdTool.safetyWarning(Map.of("command", "git reset --hard HEAD")).isEmpty());
+    }
+
+    @Test
+    void readFileToolResolvesCaseInsensitiveUniqueFilenameAcrossSubdirectories() throws IOException {
+        Path nested = tempDir.resolve("src/main/java/com/demo");
+        Files.createDirectories(nested);
+        Files.writeString(nested.resolve("FileInspector.java"), "class FileInspector {}\n");
+
+        ReadFileTool readTool = new ReadFileTool(new FileInspector(), tempDir);
+        String out = readTool.execute(Map.of("path", "fileinspector.java"));
+        assertTrue(out.contains("class FileInspector {}"));
+
+        // Ambiguous filename with two matches should report candidates instead of guessing!
+        Path other = tempDir.resolve("src/test/java/com/demo");
+        Files.createDirectories(other);
+        Files.writeString(other.resolve("FileInspector.java"), "class Duplicate {}\n");
+        org.junit.jupiter.api.Assertions.assertThrows(
+                IOException.class,
+                () -> readTool.execute(Map.of("path", "FileInspector.java")));
+    }
+
+    @Test
+    void pluginLoaderLoadsJsonPluginsEscapesShellInjectionAndRespectsEnableToggle() throws IOException {
+        Path pluginsDir = tempDir.resolve("plugins");
+        Files.createDirectories(pluginsDir);
+        Files.writeString(pluginsDir.resolve("echo-greeting.json"), """
+                {
+                  "name": "say_hello",
+                  "description": "Echo a greeting safely.",
+                  "scopeAndLimits": "Read-only echo test",
+                  "enabled": false,
+                  "commandTemplate": "printf '%s' {{message}}",
+                  "parameters": { "message": "Text to print" },
+                  "required": ["message"]
+                }
+                """);
+
+        FileInspector inspector = new FileInspector();
+        ContextFileStore ctxStore = new ContextFileStore(tempDir);
+        ToolRegistry registry = new ToolRegistry();
+        LoadReport report = new PluginLoader().loadAll(
+                pluginsDir,
+                new ToolPluginContext(tempDir, tempDir, inspector, ctxStore),
+                registry);
+
+        assertEquals(1, report.loadedCount());
+        assertTrue(report.warnings().isEmpty());
+        // Disabled by default -> 0 active schemas (avoids 3B schema tax until enabled!)
+        assertEquals(0, registry.activeToolCount());
+        assertTrue(registry.find("say_hello").isEmpty());
+
+        assertTrue(registry.setEnabled("say_hello", true));
+        assertEquals(1, registry.activeToolCount());
+        Tool pluginTool = registry.find("say_hello").orElseThrow();
+        assertTrue(pluginTool.requiresApproval());
+
+        // Attempt shell command injection inside {{message}} -> must be neutralized as literal text!
+        String safeOut = pluginTool.execute(Map.of("message", "hi; echo INJECTED_BAD"));
+        assertTrue(safeOut.contains("hi; echo INJECTED_BAD"));
+
+        // Verify direct single-quote escaping too
+        JsonCommandTool jct = (JsonCommandTool) pluginTool;
+        String withQuote = jct.execute(Map.of("message", "it's safe"));
+        assertTrue(withQuote.contains("it's safe"));
     }
 }
