@@ -20,10 +20,11 @@ import java.util.stream.Stream;
 public final class FileInspector {
 
     public static final int DEFAULT_MAX_CHARS = 3000;
-    private static final int MAX_DIR_DEPTH = 3;
-    private static final int MAX_DIR_ENTRIES = 80;
+    private static final int MAX_DIR_DEPTH = 7;
+    private static final int MAX_DIR_ENTRIES = 120;
     private static final Set<String> IGNORED_DIRS = Set.of(
-            ".git", "target", "build", "dist", "node_modules", ".idea", ".vscode", ".gradle");
+            ".git", "target", "build", "dist", "node_modules", ".idea", ".vscode", ".gradle",
+            ".venv", "venv", "__pycache__", "ecco-chats");
 
     public record FileSnapshot(
             String displayPath,
@@ -150,6 +151,10 @@ public final class FileInspector {
         }
 
         String content = sb.isEmpty() ? "(empty directory)" : sb.toString().stripTrailing();
+        if (truncated) {
+            content += "\n... (directory listing capped at depth " + MAX_DIR_DEPTH
+                    + " / " + MAX_DIR_ENTRIES + " entries; inspect subdirectories for more)";
+        }
         return new FileSnapshot(displayPath, dir, true, content, entries.size(), 1, included, truncated);
     }
 

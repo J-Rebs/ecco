@@ -39,7 +39,9 @@ public record CliConfig(
     public static final int DEFAULT_MAX_MEMORY_MESSAGES = 40;
     public static final String DEFAULT_SYSTEM_PROMPT =
             "You are Ecco, a concise, direct local command-line AI assistant. "
-                    + "Reply in English unless asked otherwise. Be accurate and brief.";
+                    + "Reply in English unless asked otherwise. Never invent or guess file names, "
+                    + "programming languages, or code you have not seen—use index_project, list_files, "
+                    + "or read_file first, and state any tool scope limits honestly.";
 
     public CliConfig {
         inferenceOverrides = inferenceOverrides == null ? ModelInferenceOptions.empty() : inferenceOverrides;

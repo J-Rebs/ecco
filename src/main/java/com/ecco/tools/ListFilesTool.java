@@ -34,7 +34,13 @@ public final class ListFilesTool implements Tool {
 
     @Override
     public String description() {
-        return "List files inside a local directory (skips .git, target, node_modules).";
+        return "List files inside a local directory up to depth 7 (skips .git, target, node_modules, ecco-chats).";
+    }
+
+    @Override
+    public String scopeAndLimits() {
+        return "Read-only file path tree (max depth 7, max 120 entries, " + MAX_DIR_CHARS
+                + "-char cap; filenames only—does not read file contents).";
     }
 
     @Override

@@ -18,10 +18,25 @@ public interface Tool {
 
     String description();
 
+    /**
+     * Explicit statement of what this tool CAN and CANNOT see/do, plus its hard
+     * safety bounds. Shown in {@code /tools} so users and developers always know
+     * Ecco's current tool boundaries.
+     */
+    String scopeAndLimits();
+
     ToolDefinition definition();
 
     default boolean requiresApproval() {
         return true;
+    }
+
+    /**
+     * Optional high-visibility warning returned when a proposed invocation looks
+     * destructive or risky (for example, shell commands containing {@code rm} or {@code sudo}).
+     */
+    default String safetyWarning(Map<String, String> arguments) {
+        return "";
     }
 
     /**

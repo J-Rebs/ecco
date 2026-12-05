@@ -64,6 +64,9 @@ public class OllamaLocalRuntime implements LocalRuntime {
             if (hostPort != null) {
                 pb.environment().put("OLLAMA_HOST", hostPort);
             }
+            // Detach child stdin from the user's terminal TTY so ollama/llama-server
+            // cannot alter termios flags (such as carriage-return handling).
+            pb.redirectInput(ProcessBuilder.Redirect.PIPE);
             pb.redirectErrorStream(true);
             if (logFile != null) {
                 if (logFile.getParent() != null) {
@@ -74,6 +77,11 @@ public class OllamaLocalRuntime implements LocalRuntime {
                 pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
             }
             managedProcess = pb.start();
+            try {
+                managedProcess.getOutputStream().close();
+            } catch (IOException ignored) {
+                // Best-effort close on child stdin pipe.
+            }
         } catch (IOException e) {
             out.println("Could not auto-start Ollama (" + e.getMessage() + ").");
             out.flush();

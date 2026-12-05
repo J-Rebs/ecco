@@ -46,8 +46,8 @@ That's it—`./ecco` builds `target/ecco-cli.jar` if needed, quietly starts loca
   - `/context save <name>` (or `/summarize <name>`) — asks the model to distill your chat and examined files into `./ecco-chats/context/<name>.md` and pins it into memory.
   - `/remember <note>` — saves a quick durable bullet note directly to `ecco-context.md`.
   - `/context`, `/context load <name>`, `/context unload [name|all]` — list, load, or unpin context files across sessions.
-- **Permissioned local tools (`y/N` approval)**:
-  - Ecco can request to `read_file`, `list_files`, or `run_command` (e.g., `curl` web lookups, `git status`, `mvn test`)—**never silently**: it always shows the exact action and asks `Allow? [y/N]` (default `N`), with a 15s timeout and truncated output. Manage with `/tools [on|off]`.
+- **Permissioned local tools with explicit scope limits (`y/N` approval)**:
+  - Ecco can request `index_project` (or run `/index [dir]` directly for an instant shallow repo map saved to `context/project-index.md`), `read_file`, `list_files`, or `run_command` (e.g., `curl` web lookups, `git status`, `mvn test`)—**never silently**: every tool states its exact scope/limits, flags risky shell commands with a `[!] CAUTION` warning, and waits for `Allow? [y/N]` (default `N`) with a 15s timeout and truncated output. Run `/tools` to inspect every tool's boundaries or `/tools on|off` to toggle.
 - **Automatic local deep-think relay & live progress bar**:
   - For hard coding/reasoning tasks, the fast 3B local model can automatically hand off to a deeper local model (`--think-model`, default `mistral` 7B)—unloading 3B first, thinking with 7B safely via CPU `mmap`, then unloading 7B and returning (or trigger manually anytime with `/think <question>`).
   - Displays a calm single-line progress bar (`reading` → `writing reply`) and then renders the complete answer in rich multicolor Markdown & native HTML (colored headings, bold/italic/strikethrough, clickable links, Unicode tables, syntax-highlighted code blocks, color-coded `ctx %` prompt, and a `tok/s` footer—toggle raw streaming anytime with `/stream on|off`).

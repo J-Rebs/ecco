@@ -5,6 +5,8 @@ import com.ecco.context.FileInspector;
 import com.ecco.context.FileInspector.FileSnapshot;
 import com.ecco.context.LocalMemoryIndex;
 import com.ecco.context.LocalMemoryIndex.SearchHit;
+import com.ecco.context.ProjectIndexer;
+import com.ecco.context.ProjectIndexer.ProjectIndexResult;
 import com.ecco.context.ScrollingContextManager;
 import com.ecco.memory.SessionMemory;
 import com.ecco.model.CancellationToken;
@@ -17,6 +19,7 @@ import com.ecco.model.ToolCall;
 import com.ecco.model.ToolDefinition;
 import com.ecco.runtime.LocalRuntime;
 import com.ecco.storage.PlainTextSessionStore;
+import com.ecco.tools.IndexProjectTool;
 import com.ecco.tools.ListFilesTool;
 import com.ecco.tools.ReadFileTool;
 import com.ecco.tools.RunCommandTool;
@@ -105,7 +108,7 @@ public class ChatCli {
                 store,
                 contextStore,
                 fileInspector,
-                defaultToolRegistry(fileInspector),
+                defaultToolRegistry(fileInspector, contextStore),
                 new ProgressVisualizer(out, false),
                 new ReplyRenderer(false),
                 localRuntime,
@@ -148,7 +151,14 @@ public class ChatCli {
     }
 
     public static ToolRegistry defaultToolRegistry(FileInspector inspector) {
+        return defaultToolRegistry(inspector, null);
+    }
+
+    public static ToolRegistry defaultToolRegistry(FileInspector inspector, ContextFileStore contextStore) {
         ToolRegistry registry = new ToolRegistry();
+        if (contextStore != null) {
+            registry.register(new IndexProjectTool(new ProjectIndexer(), contextStore));
+        }
         registry.register(new ReadFileTool(inspector));
         registry.register(new ListFilesTool(inspector));
         registry.register(new RunCommandTool());
@@ -425,7 +435,7 @@ public class ChatCli {
                         if (brief.isBlank()) {
                             brief = userInput;
                         }
-                        finalReply = executeDeepThinkRelay(brief, reason, userInput, cancellation);
+                        finalReply = executeDeepThinkRelay(brief, reason, userInput, turnMessages, cancellation);
                         break;
                     }
 
@@ -522,6 +532,11 @@ public class ChatCli {
         if (tool.requiresApproval()) {
             out.println("\n[tool request] Ecco wants to:");
             out.println("  " + tool.describeAction(call.arguments()).replace("\n", "\n  "));
+            out.println("  Scope/limits: " + tool.scopeAndLimits());
+            String warning = tool.safetyWarning(call.arguments());
+            if (!warning.isEmpty()) {
+                out.println("  [!] " + warning);
+            }
             out.print("Allow? [y/N] > ");
             out.flush();
             try {
@@ -532,7 +547,7 @@ public class ChatCli {
                     out.println("[tool] Denied by user.");
                     out.flush();
                     return "User declined permission to run tool '" + tool.name()
-                            + "'. Answer directly without running it.";
+                            + "'. Do not invent unseen file contents; answer using only known facts.";
                 }
             } catch (IOException e) {
                 return "[error] Could not read user confirmation: " + e.getMessage();
@@ -541,6 +556,18 @@ public class ChatCli {
 
         try {
             String output = tool.execute(call.arguments());
+            if (IndexProjectTool.NAME.equals(tool.name())) {
+                // Keep the shallow project index pinned in session memory so subsequent turns
+                // retain real file facts without re-scanning.
+                try {
+                    loadedContexts.put(
+                            IndexProjectTool.CONTEXT_FILE_NAME,
+                            contextStore.load(IndexProjectTool.CONTEXT_FILE_NAME, maxContextChars()));
+                    refreshPinnedContext();
+                } catch (IOException ignored) {
+                    // Tool output is still returned directly in turnMessages.
+                }
+            }
             out.println("[tool] " + tool.name() + " completed (" + output.length() + " chars).");
             out.flush();
             return output;
@@ -556,6 +583,7 @@ public class ChatCli {
             String problemBrief,
             String reason,
             String originalQuestion,
+            List<ChatMessage> turnContext,
             CancellationToken cancellation) throws IOException {
         if (thinkModel == null || thinkModel.isBlank()) {
             return "";
@@ -576,16 +604,7 @@ public class ChatCli {
         String fastModel = currentModel;
         unloadModelQuietly(fastModel);
 
-        List<ChatMessage> deepMessages = new ArrayList<>();
-        StringBuilder deepSystem = new StringBuilder(
-                "You are Ecco's deeper local reasoning model. Think carefully and give an accurate, "
-                        + "concise, well-verified answer in English.");
-        if (!memory.pinnedContext().isEmpty()) {
-            deepSystem.append("\n\n").append(memory.pinnedContext());
-        }
-        deepMessages.add(ChatMessage.of(Role.SYSTEM, deepSystem.toString()));
-        deepMessages.add(ChatMessage.of(Role.USER,
-                "Distilled problem brief: " + problemBrief + "\n\nOriginal user question: " + originalQuestion));
+        List<ChatMessage> deepMessages = buildGroundedDeepMessages(problemBrief, originalQuestion, turnContext);
 
         out.println("[relay 2/3] Thinking with " + thinkModel + " (" + modelClient.tuningDescription(thinkModel) + ")");
         out.flush();
@@ -657,6 +676,57 @@ public class ChatCli {
             }
         }
         return deepResult.content();
+    }
+
+    private List<ChatMessage> buildGroundedDeepMessages(
+            String problemBrief,
+            String originalQuestion,
+            List<ChatMessage> turnContext) {
+        List<ChatMessage> deepMessages = new ArrayList<>();
+        StringBuilder deepSystem = new StringBuilder(
+                "You are Ecco's deeper local reasoning model. Think carefully and give an accurate, "
+                        + "concise answer in English. NEVER invent or guess file names, programming "
+                        + "languages, or code not present in the provided context—if workspace files "
+                        + "haven't been read yet, state clearly what needs to be inspected.");
+        if (!memory.pinnedContext().isEmpty()) {
+            deepSystem.append("\n\n").append(memory.pinnedContext());
+        }
+        deepMessages.add(ChatMessage.of(Role.SYSTEM, deepSystem.toString()));
+
+        // Carry recent conversation turns & any tool outputs already gathered in this turn
+        // (capped to fit 7B's 2048 num_ctx window) so the thinker never runs blind.
+        StringBuilder gatheredFacts = new StringBuilder();
+        if (turnContext != null) {
+            int startIdx = Math.max(1, turnContext.size() - 5);
+            for (int i = startIdx; i < turnContext.size(); i++) {
+                ChatMessage m = turnContext.get(i);
+                if (m.role() == Role.TOOL && !m.content().isBlank()) {
+                    gatheredFacts.append("\n[Verified tool output]\n").append(clipForThinker(m.content(), 1200)).append("\n");
+                } else if ((m.role() == Role.USER || m.role() == Role.ASSISTANT)
+                        && !m.content().isBlank()
+                        && i < turnContext.size() - 1) {
+                    gatheredFacts.append("- ").append(m.role().name()).append(": ")
+                            .append(clipForThinker(m.content(), 280)).append("\n");
+                }
+            }
+        }
+
+        StringBuilder userPayload = new StringBuilder();
+        if (!gatheredFacts.isEmpty()) {
+            userPayload.append("Recent conversation & verified workspace facts:\n")
+                    .append(gatheredFacts).append("\n");
+        }
+        userPayload.append("Distilled problem brief: ").append(problemBrief)
+                .append("\n\nUser question: ").append(originalQuestion);
+        deepMessages.add(ChatMessage.of(Role.USER, userPayload.toString()));
+        return deepMessages;
+    }
+
+    private static String clipForThinker(String s, int maxChars) {
+        String trimmed = s.strip();
+        return trimmed.length() <= maxChars
+                ? trimmed
+                : trimmed.substring(0, maxChars).stripTrailing() + "\n... (truncated for 7B context budget)";
     }
 
     private String fallbackDirectAnswer(String question, CancellationToken cancellation) throws IOException {
@@ -738,6 +808,7 @@ public class ChatCli {
             case "/compact" -> handleCompactCommand();
             case "/recall" -> handleRecallCommand(argument);
             case "/think" -> handleThinkCommand(argument);
+            case "/index" -> handleIndexCommand(argument);
             case "/tools" -> handleToolsCommand(argument);
             case "/stream" -> handleStreamCommand(argument);
             case "/file", "/read" -> handleFileCommand(argument);
@@ -846,7 +917,8 @@ public class ChatCli {
         CancellationToken cancellation = new CancellationToken();
         activeRequest.set(cancellation);
         try {
-            String reply = executeDeepThinkRelay(question, "requested via /think", question, cancellation);
+            String reply = executeDeepThinkRelay(
+                    question, "requested via /think", question, memory.getContextMessages(), cancellation);
             if (!reply.isBlank()) {
                 ChatMessage assistantMessage = ChatMessage.of(Role.ASSISTANT, reply);
                 memory.add(assistantMessage);
@@ -925,6 +997,24 @@ public class ChatCli {
         }
     }
 
+    private void handleIndexCommand(String rawPath) {
+        Path target = CliConfig.expandPath(rawPath.isEmpty() ? "." : rawPath);
+        try {
+            ProjectIndexer indexer = new ProjectIndexer();
+            ProjectIndexResult result = indexer.index(target);
+            Path saved = contextStore.save(IndexProjectTool.CONTEXT_FILE_NAME, result.markdown());
+            loadedContexts.put(
+                    IndexProjectTool.CONTEXT_FILE_NAME,
+                    contextStore.load(IndexProjectTool.CONTEXT_FILE_NAME, maxContextChars()));
+            refreshPinnedContext();
+            out.println("Indexed `" + result.rootDir() + "` (" + result.includedFiles() + " files"
+                    + (result.capped() ? ", capped" : "") + ") -> saved & pinned " + saved.getFileName());
+            out.println("Scope/limits: Shallow file & top-symbol map only (method bodies not read; use `/file <path>` for details).");
+        } catch (IOException | IllegalArgumentException e) {
+            out.println("[error] Could not index '" + target + "': " + e.getMessage());
+        }
+    }
+
     private void handleToolsCommand(String argument) {
         if (argument.equalsIgnoreCase("on")) {
             toolsEnabled = true;
@@ -937,12 +1027,15 @@ public class ChatCli {
             return;
         }
         out.println("Local tools: " + (toolsEnabled ? "enabled" : "disabled") + " (use `/tools on` or `/tools off`)");
+        out.println("All filesystem and shell tools require explicit [y/N] confirmation and state their limits:");
         for (Tool tool : toolRegistry.registeredTools()) {
-            out.println("  - " + tool.name() + " (asks y/N): " + tool.description());
+            out.println("  - " + tool.name() + ": " + tool.description());
+            out.println("      Limits: " + tool.scopeAndLimits());
         }
         if (canUseThinkRelay()) {
             out.println("  - " + ToolRegistry.ESCALATE_TO_THINKER_TOOL
-                    + " (automatic): hands hard tasks to local `" + thinkModel + "` and returns.");
+                    + " (automatic): hands complex reasoning to local `" + thinkModel + "` and returns.");
+            out.println("      Limits: Reasoning only (cannot browse unseen files on its own; relies on gathered context).");
         }
     }
 
@@ -1345,6 +1438,7 @@ public class ChatCli {
         out.println("""
                 Commands:
                   /help                      Show this help message
+                  /index [dir]               Build & pin a shallow factual project map (saves project-index.md)
                   /think <question>          Hand off directly to the deeper local thinking model
                   /compact                   Compress conversation into scrolling summary to reclaim context
                   /recall <keywords>         Search past sessions & context files via local BM25

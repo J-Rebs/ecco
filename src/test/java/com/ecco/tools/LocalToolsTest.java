@@ -1,6 +1,8 @@
 package com.ecco.tools;
 
+import com.ecco.context.ContextFileStore;
 import com.ecco.context.FileInspector;
+import com.ecco.context.ProjectIndexer;
 import com.ecco.model.ToolDefinition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -13,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LocalToolsTest {
@@ -71,5 +74,34 @@ class LocalToolsTest {
         List<ToolDefinition> withRelay = registry.definitions(true, "mistral");
         assertEquals(2, withRelay.size());
         assertEquals(ToolRegistry.ESCALATE_TO_THINKER_TOOL, withRelay.get(1).name());
+    }
+
+    @Test
+    void indexProjectToolScansDeepJavaPackagesStatesLimitsAndFlagsRiskyShellCommands() throws IOException {
+        Files.writeString(tempDir.resolve("pom.xml"),
+                "<project><artifactId>demo-app</artifactId><properties><maven.compiler.release>21</maven.compiler.release></properties></project>");
+        Path deepPkg = tempDir.resolve("src/main/java/com/demo/sub");
+        Files.createDirectories(deepPkg);
+        Files.writeString(deepPkg.resolve("SampleService.java"),
+                "package com.demo.sub;\npublic final class SampleService {\n    void run() {}\n}\n");
+
+        ContextFileStore ctxStore = new ContextFileStore(tempDir);
+        IndexProjectTool indexTool = new IndexProjectTool(new ProjectIndexer(), ctxStore);
+
+        assertTrue(indexTool.requiresApproval());
+        assertTrue(indexTool.scopeAndLimits().contains("does NOT parse method bodies"));
+
+        String md = indexTool.execute(Map.of("path", tempDir.toString()));
+        assertTrue(md.contains("Scope & Limits:"));
+        assertTrue(md.contains("Maven Java project"));
+        assertTrue(md.contains("src/main/java/com/demo/sub/SampleService.java"));
+        assertTrue(md.contains("class `SampleService`"));
+        assertTrue(Files.exists(ctxStore.resolve(IndexProjectTool.CONTEXT_FILE_NAME)));
+
+        // Risky shell commands must trigger explicit safety warnings; safe ones do not.
+        RunCommandTool cmdTool = new RunCommandTool(tempDir, Duration.ofSeconds(2), 200);
+        assertTrue(cmdTool.safetyWarning(Map.of("command", "curl -I https://example.com")).isEmpty());
+        assertFalse(cmdTool.safetyWarning(Map.of("command", "rm -rf build")).isEmpty());
+        assertFalse(cmdTool.safetyWarning(Map.of("command", "git reset --hard HEAD")).isEmpty());
     }
 }

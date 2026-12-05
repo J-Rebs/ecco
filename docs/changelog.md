@@ -4,6 +4,16 @@ A concise log of architectural changes and local-inference experiments as Ecco e
 
 ## 2026-12-05 — 100%-Local 3-Tier Context, Permissioned Tools, Automatic Think Relay, & Progress Visualizer
 
+### Grounding, Explicit Tool Scope Limits, & Smear-Proof Progress Fix
+- **Diagnosed & fixed blind Go codebase hallucination on `"index this project"`**:
+  - Raised `FileInspector` directory depth from `3` → `7` so deep Java packages (`src/main/java/com/ecco/.../*.java`) aren't cut off before reaching source files.
+  - Added Grug-simple, read-only **`ProjectIndexer` + `IndexProjectTool` (`index_project` tool & `/index [dir]` command)**: scans manifests (`pom.xml`, `package.json`, etc.), file paths, and top-level class/function declarations in `<20 ms`, saves to `context/project-index.md`, and **embeds an explicit Scope & Limits disclaimer** (shallow map only; method bodies, ASTs, and call graphs are *not* read) so neither you nor the LLM over-assumes what was indexed.
+  - Added `Tool.scopeAndLimits()` and `Tool.safetyWarning(...)` across all tools (visible in `/tools` and on every `[y/N]` approval prompt, with an extra `[!] CAUTION` banner if `run_command` contains risky tokens like `rm`, `sudo`, or `git reset --hard`).
+  - Grounded `executeDeepThinkRelay`: passes recent conversation turns + verified tool outputs into the 7B thinker so it never runs blind in an empty room, and tightened system/tool prompts to forbid guessing unseen files.
+- **Fixed multi-line progress bar smearing & child TTY hijacking**:
+  - Detached child `stdin` (`Redirect.PIPE` + close) in `OllamaLocalRuntime` and `RunCommandTool` so `ollama serve` / `llama-server` cannot attach to the terminal TTY or alter carriage-return flags.
+  - Hardened `ProgressVisualizer` with explicit `\033[1G\033[2K` + temporary line-wrap guard (`\033[?7l`..`\033[?7h`) and concise model labels.
+
 ### What We Built (Zero Cloud, Zero API Keys)
 1. **3-Tier Local Context System (`SessionMemory` + `ScrollingContextManager` + `LocalMemoryIndex`)**:
    - **Tier 1 (Working Memory):** Hot recent turns in `SessionMemory`, aligned to `num_ctx - 512`.

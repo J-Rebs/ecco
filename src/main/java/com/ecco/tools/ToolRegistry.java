@@ -73,9 +73,10 @@ public final class ToolRegistry {
 
         return new ToolDefinition(
                 ESCALATE_TO_THINKER_TOOL,
-                "Hand off a complex reasoning, coding, algorithm, or deep analysis question to the larger local "
-                        + "thinking model (" + thinkModelName + "). Use only for non-trivial problems—answer "
-                        + "simple questions directly yourself.",
+                "Hand off a complex math, algorithm, debugging, or deep reasoning problem to the larger local "
+                        + "thinking model (" + thinkModelName + "). NEVER call this to guess project structure or "
+                        + "unseen files—always call index_project, list_files, or read_file FIRST to gather real "
+                        + "workspace facts, and include those facts in problem_brief.",
                 schema);
     }
 }

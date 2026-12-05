@@ -19,9 +19,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public class ProgressVisualizer {
 
-    private static final String[] SPINNER = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
+    private static final String[] SPINNER = {"-", "\\", "|", "/"};
     private static final int BAR_WIDTH = 10;
-    private static final long TICK_MS = 200L;
+    private static final long TICK_MS = 400L;
+    /** ANSI: move cursor to col 1, clear full line, disable wrap while painting, re-enable wrap. */
+    private static final String CLEAR_LINE = "\r\033[1G\033[2K";
 
     private final PrintWriter out;
     private final boolean interactive;
@@ -73,9 +75,12 @@ public class ProgressVisualizer {
         double totalSec = metrics.totalSeconds() > 0 ? metrics.totalSeconds() : fallbackElapsedSec;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("[").append(name)
-                .append(" · reply ").append(metrics.outputTokens()).append("/").append(budget).append(" tok ")
-                .append(bar);
+        sb.append("[").append(name).append(" · reply ");
+        if (metrics.outputTokens() <= budget) {
+            sb.append(metrics.outputTokens()).append("/").append(budget).append(" tok ").append(bar);
+        } else {
+            sb.append(metrics.outputTokens()).append(" tok ").append(bar);
+        }
         if (outSpeed > 0.0) {
             sb.append(String.format(Locale.US, " · %.1f tok/s", outSpeed));
         }
@@ -110,7 +115,12 @@ public class ProgressVisualizer {
         String trimmed = modelName.trim();
         int slash = trimmed.lastIndexOf('/');
         String leaf = slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
-        return leaf.length() > 32 ? leaf.substring(0, 32) : leaf;
+        int colon = leaf.indexOf(':');
+        String stem = colon > 0 ? leaf.substring(0, colon) : leaf;
+        if (stem.toLowerCase().startsWith("ministral-3-3b")) {
+            return "Ministral-3-3B";
+        }
+        return stem.length() > 22 ? stem.substring(0, 22) : stem;
     }
 
     private static double defaultPromptSpeed(String modelName) {
@@ -132,17 +142,18 @@ public class ProgressVisualizer {
             }
             this.ticker = new Thread(() -> {
                 int step = 0;
+                String lastRendered = "";
                 while (active.get()) {
                     double elapsed = (System.nanoTime() - startNanos) / 1_000_000_000.0;
                     String spin = SPINNER[step % SPINNER.length];
                     int chunks = generatedChunks.get();
-                    String line;
+                    String statusBody;
                     if (chunks > 0) {
                         double fill = Math.min(1.0, chunks / 320.0);
                         String bar = renderBar(fill, BAR_WIDTH);
-                        line = String.format(
+                        statusBody = String.format(
                                 Locale.US,
-                                "\r\033[2K%s [%s · %s] writing reply %s ~%d tok · %.1fs",
+                                "%s [%s · %s] writing %s ~%d tok · %.1fs",
                                 spin, phaseLabel, shortName, bar, chunks, elapsed);
                     } else {
                         String barPart;
@@ -153,16 +164,20 @@ public class ProgressVisualizer {
                         } else {
                             barPart = renderPulseBar(step, BAR_WIDTH) + " loading";
                         }
-                        line = String.format(
+                        statusBody = String.format(
                                 Locale.US,
-                                "\r\033[2K%s [%s · %s] reading ~%d tok %s · %.1fs",
+                                "%s [%s · %s] ~%d tok %s · %.1fs",
                                 spin, phaseLabel, shortName, estPromptTokens, barPart, elapsed);
                     }
-                    synchronized (out) {
-                        if (active.get()) {
-                            out.print(line);
-                            out.flush();
-                            lineDirty.set(true);
+                    if (!statusBody.equals(lastRendered)) {
+                        String ansiLine = CLEAR_LINE + "\033[?7l" + statusBody + "\033[?7h";
+                        synchronized (out) {
+                            if (active.get()) {
+                                out.print(ansiLine);
+                                out.flush();
+                                lineDirty.set(true);
+                                lastRendered = statusBody;
+                            }
                         }
                     }
                     step++;
@@ -211,7 +226,7 @@ public class ProgressVisualizer {
             }
             if (clearLine && lineDirty.compareAndSet(true, false)) {
                 synchronized (out) {
-                    out.print("\r\033[2K");
+                    out.print(CLEAR_LINE);
                     out.flush();
                 }
             }

@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * Permissioned local terminal command tool (e.g., {@code curl} to fetch web info,
@@ -26,6 +27,11 @@ public final class RunCommandTool implements Tool {
     public static final String NAME = "run_command";
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(15);
     public static final int DEFAULT_MAX_OUTPUT_CHARS = 1500;
+
+    private static final Pattern RISKY_COMMAND_PATTERN = Pattern.compile(
+            "(?i)(?:^|[;&|\\s])(?:sudo|rm|rmdir|mv|dd|mkfs|chmod|chown|kill|pkill|shutdown|reboot)\\b"
+                    + "|git\\s+(?:reset\\s+--hard|clean\\s+-f|push\\s+--force)"
+                    + "|(?<!-)>(?!&)");
 
     private final Path workingDir;
     private final Duration timeout;
@@ -50,6 +56,22 @@ public final class RunCommandTool implements Tool {
     public String description() {
         return "Run a local shell command (such as curl to fetch web info, git status, or tests). "
                 + "Requires explicit user confirmation before executing.";
+    }
+
+    @Override
+    public String scopeAndLimits() {
+        return "Single non-interactive `/bin/sh -c` command after [y/N] approval (stdin closed, "
+                + timeout.toSeconds() + "s hard timeout, " + maxOutputChars
+                + "-char output cap; risky/modifying commands trigger an extra caution warning).";
+    }
+
+    @Override
+    public String safetyWarning(Map<String, String> arguments) {
+        String cmd = arguments.getOrDefault("command", "");
+        if (RISKY_COMMAND_PATTERN.matcher(cmd).find()) {
+            return "CAUTION: This command may modify, overwrite, or delete files/processes. Review carefully!";
+        }
+        return "";
     }
 
     @Override
@@ -87,9 +109,15 @@ public final class RunCommandTool implements Tool {
         if (workingDir != null) {
             pb.directory(workingDir.toFile());
         }
+        pb.redirectInput(ProcessBuilder.Redirect.PIPE);
         pb.redirectErrorStream(true);
 
         Process process = pb.start();
+        try {
+            process.getOutputStream().close();
+        } catch (IOException ignored) {
+            // Closed child stdin so shell commands cannot steal or alter terminal TTY.
+        }
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         Thread readerThread = new Thread(() -> {
             byte[] chunk = new byte[1024];

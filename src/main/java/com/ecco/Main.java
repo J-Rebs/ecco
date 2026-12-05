@@ -78,7 +78,7 @@ public final class Main {
                     store,
                     contextStore,
                     fileInspector,
-                    ChatCli.defaultToolRegistry(fileInspector),
+                    ChatCli.defaultToolRegistry(fileInspector, contextStore),
                     ProgressVisualizer.auto(out),
                     ReplyRenderer.auto(),
                     localRuntime,

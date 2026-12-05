@@ -293,8 +293,10 @@ class ChatCliTest {
                                             "reason", "multi-step math reasoning"))),
                             ChatMetrics.empty());
                 }
-                // Step 3: deeper thinker ("mistral") answers!
+                // Step 3: deeper thinker ("mistral") answers and sees prior conversation context!
                 assertEquals("mistral", modelName);
+                String deepUserMsg = messages.get(messages.size() - 1).content();
+                assertTrue(deepUserMsg.contains("The file contains magic-number=777."));
                 String deepReply = "777 = 7 * 111, so it is divisible by 7.";
                 if (tokenConsumer != null) {
                     tokenConsumer.accept(deepReply);

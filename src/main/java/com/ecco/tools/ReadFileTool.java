@@ -34,7 +34,14 @@ public final class ReadFileTool implements Tool {
 
     @Override
     public String description() {
-        return "Read a local text file (optionally a start_line..end_line slice) to analyze code or documents.";
+        return "Read a local UTF-8 text file (optionally a start_line..end_line slice). "
+                + "Use this before making claims about a file's internal code or contents.";
+    }
+
+    @Override
+    public String scopeAndLimits() {
+        return "Read-only UTF-8 text slice (capped at " + MAX_TOOL_FILE_CHARS
+                + " chars per call; skips binary files; cannot edit or write files).";
     }
 
     @Override
