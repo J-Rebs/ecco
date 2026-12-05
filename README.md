@@ -17,7 +17,7 @@ It should serve as harness for people with different backgrounds to experiment w
 
 ## Prerequisites
 
-- **Prerequisites**: Java 21+, Maven 3.9+, and [Ollama](https://ollama.com/) installed (`brew install ollama`). Ecco starts and stops `ollama serve` automatically unless `--no-autostart` is passed.
+- Java 21+, Maven 3.9+, and [Ollama](https://ollama.com/) installed (`brew install ollama`). Ecco starts and stops `ollama serve` automatically unless `--no-autostart` is passed.
 
 ## Quick Start (One Command)
 
@@ -62,7 +62,7 @@ Run `./ecco --help` for all CLI flags, type `/help` inside a session for interac
   ```
 - **Switch model mid-session**: run `/model <name>` inside the CLI (use `/models` to list available models). Your current session memory stays intact and the switch is noted in the session `.txt` file.
 - **Switch system prompt**: pass `--system "..."`, `--system-file prompt.txt`, or `ECCO_SYSTEM_PROMPT`, or change it live with `/system <prompt>`.
-- **Tune local Mistral inference**: On 8 GB Macs, `MistralLocalProfile` automatically defaults to `ministral-3:3b` with anti-freeze settings (`num_gpu=0` CPU `mmap`, 4 performance-core threads, `num_ctx=2048`, `num_batch=128`, `low_vram=true`, and unload on exit). Experiment with partial GPU offload or context size using `--num-gpu <n>`, `--num-ctx <n>`, and `--num-thread <n>` (or `ECCO_NUM_GPU`, `ECCO_NUM_CTX`, `ECCO_NUM_THREAD`).
+- **Tune local Mistral inference**: On 8 GB Apple Silicon Macs, `MistralLocalProfile` defaults to Mistral AI's text-only 3B GGUF with light hybrid Metal offload (`num_gpu=8`), while keeping 7B `mistral` (used for `--think-model` relays) strictly on CPU `mmap` (`num_gpu=0`)—plus 4 performance-core threads, `num_ctx=2048`, `num_batch=128`, `low_vram=true`, `temperature=0.3`, and automatic unload on exit. Override anytime with `--num-gpu <n>`, `--num-ctx <n>`, `--num-thread <n>`, `--temperature <f>`, or `--think-model <name>` (or matching `ECCO_*` env vars).
 - **Switch backend provider**: pass `--provider openai-compatible --host <url> --model <name>` (plus `--api-key` or `ECCO_API_KEY` if needed). Example for a local `llama-server`:
   ```bash
   java -jar target/ecco-cli.jar --provider openai-compatible --host http://localhost:8080 --model mistral
@@ -71,7 +71,7 @@ Run `./ecco --help` for all CLI flags, type `/help` inside a session for interac
 
 ## Documentation
 
-- [docs/architecture.md](docs/architecture.md) — concise walkthrough of the chat loop, streaming clients, model profiles, sliding-window memory, plain-text storage, and tests.
+- [docs/architecture.md](docs/architecture.md) — concise walkthrough of the chat/tool loop, 3-tier context, model profiles, terminal renderer, plain-text storage, and tests.
 - [docs/changelog.md](docs/changelog.md) — running log of changes, memory-tuning findings, and local inference experiments.
 
 ## Run Tests

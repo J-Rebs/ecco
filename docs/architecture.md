@@ -4,23 +4,24 @@ A short, accurate map of the codebase so you can read, modify, or experiment wit
 
 ## Request Flow
 
-When you type a prompt into Ecco, one turn moves through four small components:
+When you type a prompt into Ecco, one turn moves through a small, clean pipeline:
 
 ```text
-stdin -> ChatCli -> SessionMemory (active context window)
-            |              |
-            |              v
-            |        ModelClient (Ollama or OpenAI-compatible HTTP stream)
-            |              |
-            v              v
-   PlainTextSessionStore   stdout (streamed tokens)
-   (appends .txt file)
+stdin -> ChatCli -> 3-Tier Context (SessionMemory + ScrollingSummary + BM25 Recall)
+           |  ^                        |
+           |  |                        v
+           |  +-- ToolRegistry <-- ModelClient (Ollama native tools + metrics)
+           |      (y/N tools &         |
+           |       think relay)        v
+           v                    ProgressVisualizer -> ReplyRenderer
+  PlainTextSessionStore         (live bar -> multicolor Markdown/HTML block)
+  + ContextFileStore (.txt/.md)
 ```
 
 1. **Startup (`Main` + `CliConfig` + `LocalRuntime`)**: Parses flags and `ECCO_*` environment variables, defaults storage to `./ecco-chats`, creates the `ModelClient` via `ModelClientFactory`, and wires `OllamaLocalRuntime` to auto-start/stop local `ollama serve` when needed.
 2. **Model readiness & pull loop (`ChatCli.ensureModelReady`)**: Starts the managed local runtime if unreachable, then checks model availability and streams `POST /api/pull` progress if missing.
 3. **File inspection & context files (`FileInspector` + `ContextFileStore`)**: `--file` / `/file` reads local text files (line-numbered, optional `start-end` range, safely capped to fit `num_ctx`) or directory trees and pins them into `SessionMemory`. Ecco also maintains plain-text Markdown context files in `<storageDir>/context/*.md` via `ecco-context.md`, `/remember`, and `/context save [name]`.
-4. **Chat loop (`ChatCli.handleUserMessage`)**: Appends your message to `SessionMemory` and disk, sends `memory.getContextMessages()` (pinned system prompt + loaded context/files + recent turns) to `ModelClient.chat(...)`, prints streamed tokens, and saves the reply. On exit or `/model` switch, unloads the model (`keep_alive: 0`) and shuts down any managed runtime process.
+4. **Chat & tool loop (`ChatCli.handleUserMessage`)**: Appends your message to `SessionMemory` and disk, folds evicted turns into `ScrollingContextManager`, injects any Tier-3 BM25 recall snippets right before your question (keeping the system prefix KV-cache-stable), and calls `ModelClient.chatWithTools(...)`. If the model requests a file/shell tool, Ecco asks `Allow? [y/N]`; if it requests `escalate_to_thinker`, Ecco sequentially swaps to the deeper local `--think-model` and returns. Displays a live `ProgressVisualizer` bar while generating, then renders the finished answer via `ReplyRenderer` (or raw streaming with `/stream on`). On exit or `/model` switch, unloads the model (`keep_alive: 0`) and shuts down any managed runtime process.
 
 ## 3-Tier Local Context (`SessionMemory` + `ScrollingContextManager` + `LocalMemoryIndex`)
 
@@ -30,11 +31,11 @@ LLMs are stateless over HTTP—they only "remember" what is sent in each request
 - **Tier 2 — Scrolling Summary (`ScrollingContextManager`)**: When old turns are evicted from `SessionMemory`, they are folded instantly (`0 ms`) into a compact rolling bullet summary pinned under the system prompt instead of vanishing. `/compact` asks the model to rewrite working memory into a fresh concise summary.
 - **Tier 3 — Local BM25 Recall (`LocalMemoryIndex`)**: Pure-Java BM25 + recency keyword search over `context/*.md` and past `session-*.txt` logs (`0 MB` extra model RAM). Injects the top 2 matching snippets right before the latest user message (keeping the system prefix unchanged for Ollama KV-cache reuse). Also runnable directly via `/recall <keywords>`.
 
-## Permissioned Tools, Automatic Think Relay, & Progress Visualization
+## Permissioned Tools, Automatic Think Relay, & Terminal UI
 
 - **`com.ecco.tools` (`Tool`, `ToolRegistry`, `ReadFileTool`, `ListFilesTool`, `RunCommandTool`)**: Uses Ollama's native tool-calling API. Every filesystem or shell tool requires explicit `Allow? [y/N]` user confirmation (default `N`), runs with a 15s timeout, and truncates output to fit `num_ctx`.
 - **Automatic Local Deep-Think Relay (`escalate_to_thinker` / `/think`)**: Lets the fast 3B local model hand off complex reasoning tasks to a deeper local model (`--think-model`, default `mistral`). Unloads the fast model (`keep_alive: 0`) before loading the deep model and unloads the deep model afterward so two models never share 8 GB RAM at once.
-- **`ProgressVisualizer` (`com.ecco.ui`)**: Renders a live animated progress bar during model load / prompt eval / deep thinking (calibrated from Ollama's `prompt_eval_duration` metrics) and prints a reply-budget bar + measured `tok/s` footer after each turn.
+- **`ProgressVisualizer` & `ReplyRenderer` (`com.ecco.ui`)**: Shows a calm single-line animated progress bar (`reading ~N tok` → `writing reply ~N tok`, calibrated from Ollama's `prompt_eval_duration` metrics), then renders the complete answer in rich multicolor Markdown & native HTML (headings, bold/italic/strikethrough, clickable OSC-8 links, blockquotes, Unicode box-drawn tables, syntax-highlighted code blocks, color-coded `you [ctx X% left] >` prompt, and a measured `tok/s` footer). `/stream [on|off]` toggles raw token streaming, and `Ctrl+C` interrupts mid-reply via `CancellationToken`.
 
 ## Plain-Text Storage (`PlainTextSessionStore`)
 
@@ -70,9 +71,9 @@ All model I/O sits behind `com.ecco.model.ModelClient`:
 Local inference tuning is isolated behind the `ModelProfile` strategy interface so Ecco can hyper-tune for Mistral today while remaining easy to extend for other local models later:
 
 - **`HardwareProfile`**: Detects physical RAM, CPU cores, and Apple Silicon architecture so profiles adapt automatically to the host machine.
-- **`MistralLocalProfile`**: Matches `mistral*` / `ministral*` models (including Hugging Face GGUF paths) and defaults to Mistral AI's official text-only Hugging Face GGUF (`hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M`, ~2.15 GB). On `<= 10 GB` RAM machines (like an 8 GB M2 Mac), it keeps weights pageable via CPU `mmap` (`num_gpu=0`), targets performance cores (`num_thread=4`), bounds KV cache and scratch buffers (`num_ctx=2048`, `num_batch=128`, `low_vram=true`), and aligns `SessionMemory` (`1536` tokens) so prompts aren't silently truncated. On `16 GB+` machines it scales up to GPU acceleration and wider context windows.
+- **`MistralLocalProfile`**: Matches `mistral*` / `ministral*` models (including Hugging Face GGUF paths) and defaults to Mistral AI's official text-only Hugging Face GGUF (`hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M`, ~2.15 GB). On `<= 10 GB` RAM machines (like an 8 GB M2 Mac), it tunes per model size: **3B Ministral** uses light hybrid Metal GPU offload (`num_gpu=8`, ~650 MB wired) for faster replies while **7B+ Mistral** stays strictly on pageable CPU `mmap` (`num_gpu=0`). Both target performance cores (`num_thread=4`), bound KV cache and scratch buffers (`num_ctx=2048`, `num_batch=128`, `low_vram=true`, `temperature=0.3`), and align `SessionMemory` (`1536` tokens) so prompts aren't silently truncated. On `16 GB+` machines it scales up to full GPU acceleration and wider context windows.
 - **`DefaultModelProfile`**: Neutral fallback for non-Mistral models (e.g., `gemma3:1b`) that caps `num_ctx` without forcing CPU-only execution.
-- **Adding another local model profile**: Implement `ModelProfile` and register it in `ModelProfileRegistry`. CLI flags (`--num-ctx`, `--num-gpu`, `--num-thread`) always override profile defaults cleanly via `ModelInferenceOptions.withOverrides(...)`.
+- **Adding another local model profile**: Implement `ModelProfile` and register it in `ModelProfileRegistry`. CLI flags (`--num-ctx`, `--num-gpu`, `--num-thread`, `--temperature`) always override profile defaults cleanly via `ModelInferenceOptions.withOverrides(...)`.
 
 ## Testing Strategy
 
