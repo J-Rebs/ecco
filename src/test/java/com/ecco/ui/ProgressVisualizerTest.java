@@ -56,8 +56,52 @@ class ProgressVisualizerTest {
         assertTrue(rendered.contains("10 tok · 12.0 tok/s"));
 
         ReplyRenderer ansi = new ReplyRenderer(true);
-        String styled = ansi.renderReply("ecco", "Hello **world** and `code`", "");
+        String styled = ansi.renderReply("ecco", "Hello **world**, *italic*, ~~old~~, `code`, [Docs](https://example.com)", "");
         assertTrue(styled.contains("\033[1mworld\033[0m"));
-        assertTrue(styled.contains("\033[33mcode\033[0m"));
+        assertTrue(styled.contains("\033[3mitalic\033[0m"));
+        assertTrue(styled.contains("\033[9m"));
+        assertTrue(styled.contains("\033[93mcode\033[0m"));
+        assertTrue(styled.contains("\033]8;;https://example.com\033\\"));
+    }
+
+    @Test
+    void replyRendererDrawsMarkdownTablesBlockquotesCodeSyntaxAndNativeHtml() {
+        ReplyRenderer plain = new ReplyRenderer(false);
+        String richMd = """
+                # Top Title
+                > Remember local RAM limits
+                | Model | Size |
+                | --- | --- |
+                | Ministral 3B | 2.15 GB |
+                """;
+        String renderedMd = plain.renderReply("ecco", richMd, "");
+        assertTrue(renderedMd.contains("Top Title"));
+        assertTrue(renderedMd.contains("═══"));
+        assertTrue(renderedMd.contains("┃ Remember local RAM limits"));
+        assertTrue(renderedMd.contains("┌"));
+        assertTrue(renderedMd.contains("Ministral 3B"));
+
+        ReplyRenderer ansi = new ReplyRenderer(true);
+        String htmlInput = """
+                <h2>Status</h2>
+                <p>Memory is <span style="color:green">healthy</span> &amp; <b>fast</b>.</p>
+                <table><tr><th>Key</th><th>Val</th></tr><tr><td>GPU</td><td>8 layers</td></tr></table>
+                ```html
+                <div class="keep-literal">code</div>
+                ```
+                """;
+        String renderedHtml = ansi.renderReply("ecco", htmlInput, "");
+        assertTrue(renderedHtml.contains("Status"));
+        assertTrue(renderedHtml.contains("\033[92mhealthy\033[0m"));
+        assertTrue(renderedHtml.contains("& "));
+        assertTrue(renderedHtml.contains("\033[1mfast\033[0m"));
+        assertTrue(renderedHtml.contains("8 layers"));
+        // HTML inside ```html fences must remain literal source code, not stripped!
+        assertTrue(renderedHtml.contains("keep-literal"));
+
+        // Color-coded prompt health thresholds
+        assertTrue(ansi.formatPrompt(80).contains("\033[32m"));
+        assertTrue(ansi.formatPrompt(35).contains("\033[33m"));
+        assertTrue(ansi.formatPrompt(10).contains("\033[31m"));
     }
 }

@@ -195,7 +195,7 @@ public class ChatCli {
 
             boolean running = true;
             while (running) {
-                out.print("\nyou [ctx " + memory.remainingPercent() + "% left] > ");
+                out.print(replyRenderer.formatPrompt(memory.remainingPercent()));
                 out.flush();
 
                 String line = in.readLine();

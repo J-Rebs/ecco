@@ -15,9 +15,11 @@ A concise log of architectural changes and local-inference experiments as Ecco e
 3. **Automatic Local Deep-Think Relay (`escalate_to_thinker` + `/think`)**:
    - The fast local 3B model can automatically decide to hand off hard reasoning/coding tasks to the larger local 7B thinker (`--think-model`, default `mistral`).
    - Sequentially unloads the 3B model (`keep_alive: 0`) → runs the 7B model on the distilled brief via safe CPU `mmap` → unloads 7B → returns cleanly to the fast 3B model, so two models never compete for 8 GB RAM simultaneously.
-4. **Calm Formatted Replies & Live Progress Visualizer (`com.ecco.ui.ReplyRenderer` + `ProgressVisualizer`)**:
-   - Replaced the distracting raw token-by-token markdown ticker with a calm single-line progress bar (`reading ~N tok` → `writing reply ~N tok`) followed by one cleanly rendered block via `ReplyRenderer` (real ANSI bold, headings, inline code, fenced code gutters, clean `•` bullets, comfortable line wrapping, and subtle header/footer divider bars with measured `tok/s`).
-   - Added `/stream [on|off]` so you can still toggle raw token streaming anytime, and `Ctrl+C` still interrupts immediately and renders any partial reply cleanly.
+4. **Rich Multicolor Markdown & Native HTML Terminal Display (`com.ecco.ui.ReplyRenderer` + `ProgressVisualizer`)**:
+   - Replaced the distracting raw token-by-token markdown ticker with a calm single-line progress bar (`reading ~N tok` → `writing reply ~N tok`) followed by one richly styled block via `ReplyRenderer`:
+     - Multicolor Markdown: `#`/`##`/`###` heading hierarchy, **bold**, *italic*, ~~strikethrough~~, highlighted `inline code`, clickable OSC-8 links, purple `┃` blockquotes, Unicode box-drawn tables, and syntax-highlighted fenced code blocks.
+     - Native HTML rendering: handles HTML fragments (`<h1>`–`<h3>`, `<p>`, `<b>`/`<i>`, `<ul>`/`<ol>`/`<li>`, `<table>`, `<blockquote>`, `<a href>`, `<span style="color:...">`, and HTML entities) while leaving fenced ` ```html ` code blocks untouched as literal highlighted source code.
+     - Color-coded `you [ctx X% left] >` prompt (green ≥ 50%, yellow 20–49%, red < 20%) and `/stream [on|off]` toggle.
 5. **Local Speed & Quality Tuning**:
    - Tuned `MistralLocalProfile` per model size on 8 GB Apple Silicon Macs: `Ministral-3-3B` (~2.15 GB) uses light hybrid Metal GPU offload (`num_gpu=8`, ~650 MB wired) for faster replies while 7B `mistral` stays strictly on CPU `mmap` (`num_gpu=0`).
    - Added `--temperature` (default `0.3` for Mistral) and a tighter English-first default system prompt to cut rambling and small-model code typos.

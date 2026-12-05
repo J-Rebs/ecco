@@ -50,7 +50,7 @@ That's it—`./ecco` builds `target/ecco-cli.jar` if needed, quietly starts loca
   - Ecco can request to `read_file`, `list_files`, or `run_command` (e.g., `curl` web lookups, `git status`, `mvn test`)—**never silently**: it always shows the exact action and asks `Allow? [y/N]` (default `N`), with a 15s timeout and truncated output. Manage with `/tools [on|off]`.
 - **Automatic local deep-think relay & live progress bar**:
   - For hard coding/reasoning tasks, the fast 3B local model can automatically hand off to a deeper local model (`--think-model`, default `mistral` 7B)—unloading 3B first, thinking with 7B safely via CPU `mmap`, then unloading 7B and returning (or trigger manually anytime with `/think <question>`).
-  - Displays a calm single-line progress bar (`reading` → `writing reply`) and then renders the complete answer in one formatted block (clean headings, bold, code gutters, bullets, and a `tok/s` footer—toggle raw streaming anytime with `/stream on|off`).
+  - Displays a calm single-line progress bar (`reading` → `writing reply`) and then renders the complete answer in rich multicolor Markdown & native HTML (colored headings, bold/italic/strikethrough, clickable links, Unicode tables, syntax-highlighted code blocks, color-coded `ctx %` prompt, and a `tok/s` footer—toggle raw streaming anytime with `/stream on|off`).
 
 Run `./ecco --help` for all CLI flags, type `/help` inside a session for interactive commands, or press **`Ctrl+C`** while Ecco is replying to interrupt mid-response without exiting (press `Ctrl+C` at the `you >` prompt to exit cleanly).
 
