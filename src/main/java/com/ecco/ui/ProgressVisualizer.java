@@ -1,6 +1,7 @@
 package com.ecco.ui;
 
 import com.ecco.model.ChatMetrics;
+import com.ecco.model.InferenceObserver;
 
 import java.io.PrintWriter;
 import java.util.Locale;
@@ -8,26 +9,73 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Lightweight terminal visualization for local inference progress.
+ * Stage-aware terminal visualization for local LLM inference.
  *
- * <p>Displays a live animated progress bar during model load / prompt evaluation /
- * deep thinking (calibrated from Ollama's real {@code prompt_eval_duration} metrics),
- * clears cleanly on the first streamed token, and prints a concise reply-budget
- * progress bar with measured {@code tok/s} after each turn.
+ * <p>Makes the physical pipeline of every local turn explicit and scannable:
+ * <ol>
+ *   <li><b>SEND</b> — Passing context &amp; routed tool schemas to the local runtime.</li>
+ *   <li><b>LOAD</b> — Loading cold model weights from disk into RAM/GPU (shown only when
+ *       the model is not already resident in memory).</li>
+ *   <li><b>PROCESS</b> — Reading/prefilling input prompt tokens into the KV attention cache.</li>
+ *   <li><b>WRITE / TOOL</b> — Streaming generated reply tokens (with live {@code tok/s}
+ *       against the reply cap) or requesting a structured tool call.</li>
+ * </ol>
+ *
+ * <p>After each reply, prints a matching receipt breaking down {@code load} (when cold),
+ * {@code proc} (input tokens &amp; prefill {@code tok/s}), and {@code wrote} (output tokens,
+ * budget bar, &amp; generation {@code tok/s}).
  */
 public class ProgressVisualizer {
 
-    private static final String[] SPINNER = {"-", "\\", "|", "/"};
-    private static final int BAR_WIDTH = 10;
-    private static final long TICK_MS = 400L;
-    /** ANSI: move cursor to col 1, clear full line, disable wrap while painting, re-enable wrap. */
+    public enum Stage {
+        SEND,
+        LOAD,
+        PROCESS,
+        WRITE,
+        TOOL
+    }
+
+    public record TurnSnapshot(
+            Stage stage,
+            String actorLabel,
+            int estimatedPromptTokens,
+            int toolCount,
+            int payloadBytes,
+            boolean coldModelLoad,
+            double elapsedSeconds,
+            double prepSeconds,
+            double writeSeconds,
+            double estimatedLoadSeconds,
+            double estimatedProcessSeconds,
+            int estimatedOutputTokens,
+            int replyBudgetTokens,
+            String requestedToolName,
+            int tickStep) {}
+
+    private static final String[] SPINNER = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
+    private static final int BAR_WIDTH = 8;
+    private static final long TICK_MS = 200L;
+    private static final long MIN_SEND_VISIBLE_NANOS = 220_000_000L;
+    /** ANSI: return to col 1 and clear full line. */
     private static final String CLEAR_LINE = "\r\033[1G\033[2K";
+
+    private static final String RESET = "\033[0m";
+    private static final String BOLD = "\033[1m";
+    private static final String DIM = "\033[2m";
+    private static final String DIM_GREEN = "\033[2;32m";
+    private static final String BRIGHT_CYAN = "\033[1;96m";
+    private static final String BRIGHT_MAGENTA = "\033[1;95m";
+    private static final String BRIGHT_YELLOW = "\033[1;93m";
+    private static final String BRIGHT_GREEN = "\033[1;92m";
 
     private final PrintWriter out;
     private final boolean interactive;
     private final Map<String, Double> promptSpeedByModel = new ConcurrentHashMap<>();
+    private final Map<String, Double> loadSecondsByModel = new ConcurrentHashMap<>();
 
     public ProgressVisualizer(PrintWriter out, boolean interactive) {
         this.out = out;
@@ -39,21 +87,98 @@ public class ProgressVisualizer {
     }
 
     public PhaseHandle startThinking(String phaseLabel, String modelName, int estimatedPromptTokens) {
-        double estPromptSpeed = promptSpeedByModel.getOrDefault(
-                shortModelName(modelName),
-                defaultPromptSpeed(modelName));
-        double estimatedSeconds = Math.max(1.5, Math.max(32, estimatedPromptTokens) / estPromptSpeed);
-        return new PhaseHandle(phaseLabel, shortModelName(modelName), estimatedPromptTokens, estimatedSeconds);
+        return startTurn(phaseLabel, modelName, estimatedPromptTokens, 0, 600);
+    }
+
+    public PhaseHandle startTurn(
+            String phaseLabel,
+            String modelName,
+            int estimatedPromptTokens,
+            int toolCount,
+            int replyBudgetTokens) {
+        String shortName = shortModelName(modelName);
+        String actor = formatActorLabel(phaseLabel, shortName);
+        double estPromptSpeed = promptSpeedByModel.getOrDefault(shortName, defaultPromptSpeed(modelName));
+        double estProcessSec = Math.max(0.8, Math.max(24, estimatedPromptTokens) / estPromptSpeed);
+        double estLoadSec = loadSecondsByModel.getOrDefault(shortName, defaultLoadSeconds(modelName));
+        return new PhaseHandle(
+                actor,
+                Math.max(1, estimatedPromptTokens),
+                Math.max(0, toolCount),
+                Math.max(64, replyBudgetTokens),
+                estLoadSec,
+                estProcessSec);
+    }
+
+    /** Displays a clean single-line spinner while an approved local/web tool executes. */
+    public AutoCloseable startToolExecution(String toolName) {
+        if (!interactive) {
+            return () -> {};
+        }
+        AtomicBoolean active = new AtomicBoolean(true);
+        AtomicBoolean dirty = new AtomicBoolean(false);
+        long startNs = System.nanoTime();
+        Thread ticker = new Thread(() -> {
+            int step = 0;
+            while (active.get()) {
+                double elapsed = (System.nanoTime() - startNs) / 1_000_000_000.0;
+                String spin = SPINNER[step % SPINNER.length];
+                String pulse = renderPulseBar(step, BAR_WIDTH);
+                String body = BRIGHT_CYAN + spin + RESET
+                        + " [" + BRIGHT_CYAN + "tool · " + toolName + RESET + "] "
+                        + "running " + pulse
+                        + DIM + String.format(Locale.US, " · %.1fs", elapsed) + RESET;
+                String ansiLine = CLEAR_LINE + "\033[?7l" + body + "\033[?7h";
+                synchronized (out) {
+                    if (active.get()) {
+                        out.print(ansiLine);
+                        out.flush();
+                        dirty.set(true);
+                    }
+                }
+                step++;
+                try {
+                    Thread.sleep(TICK_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }, "ecco-tool-progress");
+        ticker.setDaemon(true);
+        ticker.start();
+
+        return () -> {
+            if (!active.compareAndSet(true, false)) {
+                return;
+            }
+            ticker.interrupt();
+            try {
+                ticker.join(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (dirty.compareAndSet(true, false)) {
+                synchronized (out) {
+                    out.print(CLEAR_LINE);
+                    out.flush();
+                }
+            }
+        };
     }
 
     public void recordMetrics(String modelName, ChatMetrics metrics) {
         if (metrics == null || !metrics.hasData()) {
             return;
         }
+        String key = shortModelName(modelName);
         double pps = metrics.promptTokensPerSecond();
         if (pps > 0.5) {
-            String key = shortModelName(modelName);
             promptSpeedByModel.merge(key, pps, (oldVal, newVal) -> (oldVal * 0.6) + (newVal * 0.4));
+        }
+        double loadSec = metrics.loadSeconds();
+        if (loadSec >= 0.4) {
+            loadSecondsByModel.merge(key, loadSec, (oldVal, newVal) -> (oldVal * 0.5) + (newVal * 0.5));
         }
     }
 
@@ -72,23 +197,125 @@ public class ProgressVisualizer {
         String bar = renderBar(fillRatio, BAR_WIDTH);
         double outSpeed = metrics.outputTokensPerSecond();
         double promptSpeed = metrics.promptTokensPerSecond();
+        double loadSec = metrics.loadSeconds();
         double totalSec = metrics.totalSeconds() > 0 ? metrics.totalSeconds() : fallbackElapsedSec;
 
-        StringBuilder sb = new StringBuilder();
-        sb.append("[").append(name).append(" · reply ");
+        StringBuilder sb = new StringBuilder("[");
+        sb.append(name);
+
+        if (loadSec >= 0.25) {
+            sb.append(String.format(Locale.US, " · load %.1fs →", loadSec));
+        } else {
+            sb.append(" ·");
+        }
+
+        if (metrics.promptTokens() > 0) {
+            sb.append(" proc ").append(metrics.promptTokens()).append(" tok");
+            if (promptSpeed > 0.0) {
+                sb.append(String.format(Locale.US, " (%.1f tok/s)", promptSpeed));
+            }
+            sb.append(" →");
+        }
+
+        sb.append(" wrote ");
         if (metrics.outputTokens() <= budget) {
             sb.append(metrics.outputTokens()).append("/").append(budget).append(" tok ").append(bar);
         } else {
             sb.append(metrics.outputTokens()).append(" tok ").append(bar);
         }
         if (outSpeed > 0.0) {
-            sb.append(String.format(Locale.US, " · %.1f tok/s", outSpeed));
-        }
-        if (promptSpeed > 0.0) {
-            sb.append(String.format(Locale.US, " · prompt %.1f tok/s", promptSpeed));
+            sb.append(String.format(Locale.US, " (%.1f tok/s)", outSpeed));
         }
         sb.append(String.format(Locale.US, " · %.1fs]", Math.max(0.0, totalSec)));
         return sb.toString();
+    }
+
+    /**
+     * Pure, deterministic formatter for any {@link TurnSnapshot} (used both by the
+     * live terminal ticker and by unit tests).
+     */
+    public static String formatSnapshot(TurnSnapshot snap, boolean ansi) {
+        String spin = style(SPINNER[Math.floorMod(snap.tickStep(), SPINNER.length)], BRIGHT_CYAN, ansi);
+        String tokenShort = compactTokens(snap.estimatedPromptTokens());
+        String actor = style(snap.actorLabel(), BOLD, ansi);
+        String elapsed = style(String.format(Locale.US, " · %.1fs", Math.max(0.0, snap.elapsedSeconds())), DIM, ansi);
+
+        return switch (snap.stage()) {
+            case SEND -> {
+                String badge = "["
+                        + style("1/3 SEND", BRIGHT_CYAN, ansi)
+                        + style(" → process → write", DIM, ansi)
+                        + "]";
+                String toolsInfo = snap.toolCount() > 0
+                        ? " (+" + snap.toolCount() + (snap.toolCount() == 1 ? " tool)" : " tools)")
+                        : "";
+                yield spin + " " + badge + " " + actor
+                        + " · passing ~" + snap.estimatedPromptTokens() + " tok" + toolsInfo + elapsed;
+            }
+            case LOAD -> {
+                String badge = "["
+                        + style("sent " + tokenShort + " ✓", DIM_GREEN, ansi)
+                        + " → " + style("LOAD MODEL", BRIGHT_MAGENTA, ansi)
+                        + style(" → process → write", DIM, ansi)
+                        + "]";
+                String bar = renderPulseBar(snap.tickStep(), BAR_WIDTH);
+                yield spin + " " + badge + " " + actor
+                        + " · warming RAM/GPU " + bar + elapsed;
+            }
+            case PROCESS -> {
+                String prefix = snap.coldModelLoad()
+                        ? style("sent ✓ → load ✓", DIM_GREEN, ansi)
+                        : style("sent " + tokenShort + " ✓", DIM_GREEN, ansi);
+                String badge = "["
+                        + prefix
+                        + " → " + style("2/3 PROCESS", BRIGHT_YELLOW, ansi)
+                        + style(" → write", DIM, ansi)
+                        + "]";
+                double processElapsed = snap.coldModelLoad()
+                        ? Math.max(0.0, snap.elapsedSeconds() - snap.estimatedLoadSeconds())
+                        : snap.elapsedSeconds();
+                String progressPart;
+                if (processElapsed < snap.estimatedProcessSeconds() * 0.92) {
+                    double ratio = Math.min(0.92, processElapsed / Math.max(0.2, snap.estimatedProcessSeconds()));
+                    int pct = (int) Math.round(ratio * 100.0);
+                    progressPart = renderBar(ratio, BAR_WIDTH) + " " + pct + "%";
+                } else {
+                    progressPart = renderPulseBar(snap.tickStep(), BAR_WIDTH);
+                }
+                yield spin + " " + badge + " " + actor
+                        + " · reading ~" + snap.estimatedPromptTokens() + " tok " + progressPart + elapsed;
+            }
+            case WRITE -> {
+                String prepTag = String.format(Locale.US, "proc %.1fs ✓", Math.max(0.1, snap.prepSeconds()));
+                String badge = "["
+                        + style("sent ✓ → " + prepTag, DIM_GREEN, ansi)
+                        + " → " + style("3/3 WRITE", BRIGHT_GREEN, ansi)
+                        + "]";
+                int budget = Math.max(64, snap.replyBudgetTokens());
+                double fill = Math.min(1.0, snap.estimatedOutputTokens() / (double) budget);
+                String bar = renderBar(fill, BAR_WIDTH);
+                String speedPart = "";
+                if (snap.writeSeconds() >= 0.25 && snap.estimatedOutputTokens() > 0) {
+                    double tps = snap.estimatedOutputTokens() / snap.writeSeconds();
+                    speedPart = String.format(Locale.US, " %.1f tok/s", tps);
+                }
+                yield spin + " " + badge + " " + actor
+                        + " · ~" + snap.estimatedOutputTokens() + "/" + budget + " tok "
+                        + bar + speedPart + elapsed;
+            }
+            case TOOL -> {
+                String prepTag = String.format(Locale.US, "proc %.1fs ✓", Math.max(0.1, snap.prepSeconds()));
+                String badge = "["
+                        + style("sent ✓ → " + prepTag, DIM_GREEN, ansi)
+                        + " → " + style("3/3 TOOL", BRIGHT_CYAN, ansi)
+                        + "]";
+                String toolName = (snap.requestedToolName() == null || snap.requestedToolName().isBlank())
+                        ? "tool"
+                        : snap.requestedToolName();
+                yield spin + " " + badge + " " + actor
+                        + " · requesting " + toolName + elapsed;
+            }
+        };
     }
 
     public static String renderBar(double ratio, int width) {
@@ -98,7 +325,9 @@ public class ProgressVisualizer {
     }
 
     public static String renderPulseBar(int step, int width) {
-        int pos = step % width;
+        int cycle = Math.max(1, (width - 1) * 2);
+        int mod = Math.floorMod(step, cycle);
+        int pos = mod < width ? mod : cycle - mod;
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < width; i++) {
             int dist = Math.abs(i - pos);
@@ -123,19 +352,68 @@ public class ProgressVisualizer {
         return stem.length() > 22 ? stem.substring(0, 22) : stem;
     }
 
-    private static double defaultPromptSpeed(String modelName) {
-        String lower = modelName == null ? "" : modelName.toLowerCase();
-        return (lower.contains("ministral") && lower.contains("3b")) ? 26.0 : 14.0;
+    private static String formatActorLabel(String phaseLabel, String shortModel) {
+        if (phaseLabel == null || phaseLabel.isBlank() || "ecco".equalsIgnoreCase(phaseLabel.trim())) {
+            return shortModel;
+        }
+        return phaseLabel.trim() + " · " + shortModel;
     }
 
-    public final class PhaseHandle implements AutoCloseable {
+    private static String compactTokens(int tokens) {
+        if (tokens >= 1000) {
+            return String.format(Locale.US, "%.1fk", tokens / 1000.0);
+        }
+        return tokens + "t";
+    }
+
+    private static String style(String text, String code, boolean ansi) {
+        return ansi ? code + text + RESET : text;
+    }
+
+    private static double defaultPromptSpeed(String modelName) {
+        String lower = modelName == null ? "" : modelName.toLowerCase();
+        return (lower.contains("ministral") && lower.contains("3b")) ? 85.0 : 18.0;
+    }
+
+    private static double defaultLoadSeconds(String modelName) {
+        String lower = modelName == null ? "" : modelName.toLowerCase();
+        return (lower.contains("ministral") && lower.contains("3b")) ? 4.5 : 9.0;
+    }
+
+    public final class PhaseHandle implements InferenceObserver, AutoCloseable {
         private final long startNanos = System.nanoTime();
+        private final String actorLabel;
+        private final int estPromptTokens;
+        private final AtomicInteger toolCount;
+        private final AtomicInteger payloadBytes = new AtomicInteger(0);
+        private final int replyBudgetTokens;
+        private final double estLoadSeconds;
+        private final double estProcessSeconds;
+
         private final AtomicBoolean active = new AtomicBoolean(true);
         private final AtomicBoolean lineDirty = new AtomicBoolean(false);
+        private final AtomicBoolean processingStarted = new AtomicBoolean(false);
+        private final AtomicBoolean coldModelLoad = new AtomicBoolean(false);
+        private final AtomicLong firstOutputNanos = new AtomicLong(0L);
         private final AtomicInteger generatedChunks = new AtomicInteger(0);
+        private final AtomicInteger generatedChars = new AtomicInteger(0);
+        private final AtomicReference<String> requestedTool = new AtomicReference<>("");
         private final Thread ticker;
 
-        private PhaseHandle(String phaseLabel, String shortName, int estPromptTokens, double estSeconds) {
+        private PhaseHandle(
+                String actorLabel,
+                int estPromptTokens,
+                int initialToolCount,
+                int replyBudgetTokens,
+                double estLoadSeconds,
+                double estProcessSeconds) {
+            this.actorLabel = actorLabel;
+            this.estPromptTokens = estPromptTokens;
+            this.toolCount = new AtomicInteger(initialToolCount);
+            this.replyBudgetTokens = replyBudgetTokens;
+            this.estLoadSeconds = estLoadSeconds;
+            this.estProcessSeconds = estProcessSeconds;
+
             if (!interactive) {
                 this.ticker = null;
                 return;
@@ -144,31 +422,8 @@ public class ProgressVisualizer {
                 int step = 0;
                 String lastRendered = "";
                 while (active.get()) {
-                    double elapsed = (System.nanoTime() - startNanos) / 1_000_000_000.0;
-                    String spin = SPINNER[step % SPINNER.length];
-                    int chunks = generatedChunks.get();
-                    String statusBody;
-                    if (chunks > 0) {
-                        double fill = Math.min(1.0, chunks / 320.0);
-                        String bar = renderBar(fill, BAR_WIDTH);
-                        statusBody = String.format(
-                                Locale.US,
-                                "%s [%s · %s] writing %s ~%d tok · %.1fs",
-                                spin, phaseLabel, shortName, bar, chunks, elapsed);
-                    } else {
-                        String barPart;
-                        if (elapsed < estSeconds * 0.95) {
-                            double ratio = Math.min(0.95, elapsed / estSeconds);
-                            int pct = (int) Math.round(ratio * 100.0);
-                            barPart = renderBar(ratio, BAR_WIDTH) + " " + pct + "%";
-                        } else {
-                            barPart = renderPulseBar(step, BAR_WIDTH) + " loading";
-                        }
-                        statusBody = String.format(
-                                Locale.US,
-                                "%s [%s · %s] ~%d tok %s · %.1fs",
-                                spin, phaseLabel, shortName, estPromptTokens, barPart, elapsed);
-                    }
+                    TurnSnapshot snap = snapshot(step);
+                    String statusBody = formatSnapshot(snap, true);
                     if (!statusBody.equals(lastRendered)) {
                         String ansiLine = CLEAR_LINE + "\033[?7l" + statusBody + "\033[?7h";
                         synchronized (out) {
@@ -193,16 +448,92 @@ public class ProgressVisualizer {
             this.ticker.start();
         }
 
-        /** Records an incoming reply chunk so buffered mode transitions smoothly to "writing reply". */
-        public void onTokenChunk() {
+        @Override
+        public void onSendingPayload(int bytes, int messageCount, int routedTools) {
+            payloadBytes.set(Math.max(0, bytes));
+            toolCount.set(Math.max(0, routedTools));
+        }
+
+        @Override
+        public void onProcessingPrompt(boolean modelWarmInMemory) {
+            coldModelLoad.set(!modelWarmInMemory);
+            processingStarted.set(true);
+        }
+
+        @Override
+        public void onReplyChunk(String piece) {
+            firstOutputNanos.compareAndSet(0L, System.nanoTime());
             generatedChunks.incrementAndGet();
+            if (piece != null) {
+                generatedChars.addAndGet(piece.length());
+            }
+        }
+
+        @Override
+        public void onToolCallRequested(String toolName) {
+            firstOutputNanos.compareAndSet(0L, System.nanoTime());
+            if (toolName != null && !toolName.isBlank()) {
+                requestedTool.set(toolName);
+            }
+        }
+
+        /** Backwards-compatible chunk hook. */
+        public void onTokenChunk() {
+            onReplyChunk(" ");
+        }
+
+        public TurnSnapshot snapshot(int tickStep) {
+            long now = System.nanoTime();
+            long elapsedNs = Math.max(0L, now - startNanos);
+            double elapsedSec = elapsedNs / 1_000_000_000.0;
+            long firstOutNs = firstOutputNanos.get();
+            int chunks = generatedChunks.get();
+            int chars = generatedChars.get();
+            String tool = requestedTool.get();
+            boolean cold = coldModelLoad.get();
+
+            Stage stage;
+            double prepSec = 0.0;
+            double writeSec = 0.0;
+            if (!tool.isEmpty() && chunks == 0) {
+                stage = Stage.TOOL;
+                prepSec = Math.max(0.05, (firstOutNs - startNanos) / 1_000_000_000.0);
+            } else if (chunks > 0) {
+                stage = Stage.WRITE;
+                prepSec = Math.max(0.05, (firstOutNs - startNanos) / 1_000_000_000.0);
+                writeSec = Math.max(0.0, (now - firstOutNs) / 1_000_000_000.0);
+            } else if (!processingStarted.get() || elapsedNs < MIN_SEND_VISIBLE_NANOS) {
+                stage = Stage.SEND;
+            } else if (cold && elapsedSec < estLoadSeconds) {
+                stage = Stage.LOAD;
+            } else {
+                stage = Stage.PROCESS;
+            }
+
+            int estOutTokens = Math.max(chunks, (chars + 3) / 4);
+            return new TurnSnapshot(
+                    stage,
+                    actorLabel,
+                    estPromptTokens,
+                    toolCount.get(),
+                    payloadBytes.get(),
+                    cold,
+                    elapsedSec,
+                    prepSec,
+                    writeSec,
+                    estLoadSeconds,
+                    estProcessSeconds,
+                    estOutTokens,
+                    replyBudgetTokens,
+                    tool,
+                    tickStep);
         }
 
         public double elapsedSeconds() {
             return (System.nanoTime() - startNanos) / 1_000_000_000.0;
         }
 
-        /** Stops the thinking bar and clears the current line before streaming tokens. */
+        /** Stops the live status bar and clears the current line before printing output. */
         public void clearForOutput() {
             stop(true);
         }

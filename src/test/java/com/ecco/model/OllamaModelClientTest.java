@@ -45,6 +45,11 @@ class OllamaModelClientTest {
             sendResponse(exchange, 200, body);
         });
 
+        server.createContext("/api/ps", exchange -> {
+            String body = "{\"models\":[{\"name\":\"mistral:latest\",\"model\":\"mistral:latest\"}]}";
+            sendResponse(exchange, 200, body);
+        });
+
         server.createContext("/api/pull", exchange -> {
             String body = """
                     {"status":"pulling manifest"}
@@ -191,14 +196,37 @@ class OllamaModelClientTest {
         schema.addProperty("type", "object");
         ToolDefinition readTool = new ToolDefinition("read_file", "Read a file", schema);
 
+        assertTrue(client.isModelLoaded("mistral"));
+        assertFalse(client.isModelLoaded("llama3.2:3b"));
+
+        List<String> events = new ArrayList<>();
+        InferenceObserver observer = new InferenceObserver() {
+            @Override
+            public void onSendingPayload(int payloadBytes, int messageCount, int toolCount) {
+                events.add("send:" + toolCount);
+            }
+
+            @Override
+            public void onProcessingPrompt(boolean modelWarmInMemory) {
+                events.add("proc:" + (modelWarmInMemory ? "warm" : "cold"));
+            }
+
+            @Override
+            public void onToolCallRequested(String toolName) {
+                events.add("tool:" + toolName);
+            }
+        };
+
         ChatTurnResult result = client.chatWithTools(
                 "mistral",
                 List.of(ChatMessage.of(Role.USER, "Inspect README")),
                 List.of(readTool),
                 null,
+                observer,
                 CancellationToken.none());
 
         assertTrue(result.hasToolCalls());
+        assertEquals(List.of("send:1", "proc:warm", "tool:read_file"), events);
         assertEquals("read_file", result.toolCalls().get(0).name());
         assertEquals("README.md", result.toolCalls().get(0).arg("path"));
         assertEquals(120, result.metrics().promptTokens());

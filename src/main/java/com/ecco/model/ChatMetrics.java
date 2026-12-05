@@ -33,6 +33,18 @@ public record ChatMetrics(
         return outputTokens / (evalDurationNs / 1_000_000_000.0);
     }
 
+    public double loadSeconds() {
+        return Math.max(0.0, loadDurationNs / 1_000_000_000.0);
+    }
+
+    public double promptEvalSeconds() {
+        return Math.max(0.0, promptEvalDurationNs / 1_000_000_000.0);
+    }
+
+    public double evalSeconds() {
+        return Math.max(0.0, evalDurationNs / 1_000_000_000.0);
+    }
+
     public double totalSeconds() {
         return (loadDurationNs + promptEvalDurationNs + evalDurationNs) / 1_000_000_000.0;
     }

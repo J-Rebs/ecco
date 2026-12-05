@@ -43,6 +43,7 @@ public class OllamaModelClient implements ModelClient {
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration TAGS_TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration PS_TIMEOUT = Duration.ofMillis(350);
     private static final Duration UNLOAD_TIMEOUT = Duration.ofSeconds(5);
 
     private final String baseUrl;
@@ -107,6 +108,54 @@ public class OllamaModelClient implements ModelClient {
     public int recommendedMaxMemoryTokens(String modelName) {
         ModelProfile profile = profileRegistry.resolve(modelName);
         return profile.recommendedMaxMemoryTokens(resolveOptions(modelName));
+    }
+
+    @Override
+    public int replyTokenBudget(String modelName) {
+        Integer numPredict = resolveOptions(modelName).numPredict();
+        return (numPredict != null && numPredict > 0) ? numPredict : 600;
+    }
+
+    @Override
+    public boolean isModelLoaded(String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return true;
+        }
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/ps"))
+                    .timeout(PS_TIMEOUT)
+                    .GET()
+                    .build();
+            HttpResponse<String> response = httpClient.send(
+                    request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                return true;
+            }
+            JsonObject root = JsonParser.parseString(response.body()).getAsJsonObject();
+            if (!root.has("models") || !root.get("models").isJsonArray()) {
+                return true;
+            }
+            String target = normalizeModelName(modelName);
+            for (JsonElement element : root.getAsJsonArray("models")) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                JsonObject obj = element.getAsJsonObject();
+                String candidate = obj.has("model") && !obj.get("model").isJsonNull()
+                        ? obj.get("model").getAsString()
+                        : (obj.has("name") && !obj.get("name").isJsonNull() ? obj.get("name").getAsString() : "");
+                if (!candidate.isEmpty() && normalizeModelName(candidate).equalsIgnoreCase(target)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            return true;
+        }
     }
 
     @Override
@@ -245,7 +294,20 @@ public class OllamaModelClient implements ModelClient {
             Consumer<String> tokenConsumer,
             CancellationToken cancellationToken)
             throws IOException {
+        return chatWithTools(modelName, messages, tools, tokenConsumer, InferenceObserver.NOOP, cancellationToken);
+    }
+
+    @Override
+    public ChatTurnResult chatWithTools(
+            String modelName,
+            List<ChatMessage> messages,
+            List<ToolDefinition> tools,
+            Consumer<String> tokenConsumer,
+            InferenceObserver observer,
+            CancellationToken cancellationToken)
+            throws IOException {
         CancellationToken token = cancellationToken == null ? CancellationToken.none() : cancellationToken;
+        InferenceObserver obs = observer == null ? InferenceObserver.NOOP : observer;
         if (token.isCancelled()) {
             return new ChatTurnResult("", List.of(), ChatMetrics.empty());
         }
@@ -322,12 +384,18 @@ public class OllamaModelClient implements ModelClient {
         }
         payload.add("messages", messageArray);
 
+        byte[] payloadBytes = gson.toJson(payload).getBytes(StandardCharsets.UTF_8);
+        obs.onSendingPayload(payloadBytes.length, messages.size(), tools == null ? 0 : tools.size());
+
+        boolean warmInMemory = isModelLoaded(modelName);
+
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/api/chat"))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload), StandardCharsets.UTF_8))
+                .POST(HttpRequest.BodyPublishers.ofByteArray(payloadBytes))
                 .build();
 
+        obs.onProcessingPrompt(warmInMemory);
         HttpResponse<InputStream> response = sendCancellable(request, token);
         if (response == null) {
             return new ChatTurnResult("", List.of(), ChatMetrics.empty());
@@ -360,12 +428,19 @@ public class OllamaModelClient implements ModelClient {
                     if (msg.has("content") && !msg.get("content").isJsonNull()) {
                         String piece = msg.get("content").getAsString();
                         fullReply.append(piece);
-                        if (tokenConsumer != null && !piece.isEmpty()) {
-                            tokenConsumer.accept(piece);
+                        if (!piece.isEmpty()) {
+                            obs.onReplyChunk(piece);
+                            if (tokenConsumer != null) {
+                                tokenConsumer.accept(piece);
+                            }
                         }
                     }
                     if (msg.has("tool_calls") && msg.get("tool_calls").isJsonArray()) {
+                        int before = toolCalls.size();
                         parseToolCalls(msg.getAsJsonArray("tool_calls"), toolCalls);
+                        if (toolCalls.size() > before) {
+                            obs.onToolCallRequested(toolCalls.get(before).name());
+                        }
                     }
                 }
                 if (chunk.has("done") && chunk.get("done").getAsBoolean()) {

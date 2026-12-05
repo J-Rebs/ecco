@@ -1,40 +1,113 @@
 package com.ecco.ui;
 
 import com.ecco.model.ChatMetrics;
+import com.ecco.ui.ProgressVisualizer.PhaseHandle;
+import com.ecco.ui.ProgressVisualizer.Stage;
+import com.ecco.ui.ProgressVisualizer.TurnSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProgressVisualizerTest {
 
     @Test
-    void rendersProgressBarsAndTelemetryFooter() {
+    void rendersProgressBarsAndStageBreakdownFooter() {
         assertEquals("[█████░░░░░]", ProgressVisualizer.renderBar(0.5, 10));
         assertEquals("[██████████]", ProgressVisualizer.renderBar(1.5, 10));
         assertEquals("[░░░░░░░░░░]", ProgressVisualizer.renderBar(-0.2, 10));
 
         ProgressVisualizer viz = new ProgressVisualizer(new PrintWriter(new StringWriter()), false);
-        ChatMetrics metrics = new ChatMetrics(
+
+        // Cold load (1.0s load >= 0.25s) shows load -> proc -> wrote
+        ChatMetrics coldMetrics = new ChatMetrics(
                 200,
                 128,
                 8_000_000_000L,  // 25.0 prompt tok/s
                 10_000_000_000L, // 12.8 output tok/s
-                1_000_000_000L);
+                1_000_000_000L); // 1.0s cold load
 
-        String footer = viz.formatReplyFooter(
+        String coldFooter = viz.formatReplyFooter(
                 "hf.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M",
-                metrics,
-                512,
+                coldMetrics,
+                600,
                 19.0);
 
-        assertTrue(footer.contains("Ministral-3-3B"));
-        assertTrue(footer.contains("128/512 tok"));
-        assertTrue(footer.contains("12.8 tok/s"));
-        assertTrue(footer.contains("prompt 25.0 tok/s"));
+        assertTrue(coldFooter.contains("Ministral-3-3B"));
+        assertTrue(coldFooter.contains("load 1.0s →"));
+        assertTrue(coldFooter.contains("proc 200 tok (25.0 tok/s) →"));
+        assertTrue(coldFooter.contains("wrote 128/600 tok"));
+        assertTrue(coldFooter.contains("(12.8 tok/s)"));
+
+        // Warm turn (load < 0.25s) omits load label to stay concise
+        ChatMetrics warmMetrics = new ChatMetrics(
+                310,
+                150,
+                3_100_000_000L,  // 100.0 prompt tok/s
+                7_500_000_000L,  // 20.0 output tok/s
+                50_000_000L);    // 0.05s warm
+
+        String warmFooter = viz.formatReplyFooter("ministral-3:3b", warmMetrics, 600, 10.6);
+        assertFalse(warmFooter.contains("load "));
+        assertTrue(warmFooter.contains("proc 310 tok (100.0 tok/s) → wrote 150/600 tok"));
+        assertTrue(warmFooter.contains("(20.0 tok/s)"));
+    }
+
+    @Test
+    void formatsExplicitSendLoadProcessWriteAndToolStagesClearly() {
+        String sendLine = ProgressVisualizer.formatSnapshot(
+                new TurnSnapshot(Stage.SEND, "Ministral-3-3B", 480, 2, 3800, false,
+                        0.1, 0.0, 0.0, 4.5, 4.0, 0, 600, "", 0),
+                false);
+        assertTrue(sendLine.contains("[1/3 SEND → process → write]"));
+        assertTrue(sendLine.contains("passing ~480 tok (+2 tools)"));
+
+        String loadLine = ProgressVisualizer.formatSnapshot(
+                new TurnSnapshot(Stage.LOAD, "Ministral-3-3B", 480, 2, 3800, true,
+                        2.1, 0.0, 0.0, 4.5, 4.0, 0, 600, "", 2),
+                false);
+        assertTrue(loadLine.contains("[sent 480t ✓ → LOAD MODEL → process → write]"));
+        assertTrue(loadLine.contains("warming RAM/GPU"));
+
+        String processLine = ProgressVisualizer.formatSnapshot(
+                new TurnSnapshot(Stage.PROCESS, "Ministral-3-3B", 480, 2, 3800, false,
+                        2.0, 0.0, 0.0, 4.5, 4.0, 0, 600, "", 3),
+                false);
+        assertTrue(processLine.contains("[sent 480t ✓ → 2/3 PROCESS → write]"));
+        assertTrue(processLine.contains("reading ~480 tok"));
+        assertTrue(processLine.contains("50%"));
+
+        String writeLine = ProgressVisualizer.formatSnapshot(
+                new TurnSnapshot(Stage.WRITE, "Ministral-3-3B", 480, 2, 3800, false,
+                        6.4, 1.4, 5.0, 4.5, 4.0, 105, 600, "", 4),
+                false);
+        assertTrue(writeLine.contains("[sent ✓ → proc 1.4s ✓ → 3/3 WRITE]"));
+        assertTrue(writeLine.contains("~105/600 tok"));
+        assertTrue(writeLine.contains("21.0 tok/s"));
+
+        String toolLine = ProgressVisualizer.formatSnapshot(
+                new TurnSnapshot(Stage.TOOL, "Ministral-3-3B", 480, 3, 4100, false,
+                        1.5, 1.4, 0.1, 4.5, 4.0, 0, 600, "weather_climate", 5),
+                false);
+        assertTrue(toolLine.contains("[sent ✓ → proc 1.4s ✓ → 3/3 TOOL]"));
+        assertTrue(toolLine.contains("requesting weather_climate"));
+
+        // Verify live observer transitions on PhaseHandle
+        ProgressVisualizer viz = new ProgressVisualizer(new PrintWriter(new StringWriter()), false);
+        try (PhaseHandle handle = viz.startTurn("ecco", "ministral-3:3b", 400, 2, 600)) {
+            assertEquals(Stage.SEND, handle.snapshot(0).stage());
+            handle.onSendingPayload(2048, 3, 2);
+            handle.onProcessingPrompt(false);
+            handle.onReplyChunk("Hello ");
+            handle.onReplyChunk("world!");
+            TurnSnapshot writing = handle.snapshot(1);
+            assertEquals(Stage.WRITE, writing.stage());
+            assertTrue(writing.estimatedOutputTokens() >= 2);
+        }
     }
 
     @Test

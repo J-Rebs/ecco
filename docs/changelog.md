@@ -4,6 +4,16 @@ A concise log of architectural changes and local-inference experiments as Ecco e
 
 ## 2026-12-05 — 100%-Local 3-Tier Context, Permissioned Tools, Automatic Think Relay, & Progress Visualizer
 
+### Stage-Aware Inference Pipeline Visualizer (`SEND → LOAD → PROCESS → WRITE`)
+- **Refined the local LLM mental model & live progress visualization (`InferenceObserver` + `ProgressVisualizer`)**:
+  - Locally over loopback (`127.0.0.1:11434`), passing JSON bytes takes `<1 ms`, whereas pre-reply latency actually splits into **cold weight loading** (SSD → RAM/Metal GPU) vs. **prompt processing / prefill** (building the KV attention cache).
+  - Added `InferenceObserver` + Ollama `/api/ps` residency check (`ModelClient.isModelLoaded`) so the live bar shows explicit, non-contradictory pipeline stages:
+    1. **`1/3 SEND`** — Passing `~N` prompt tokens + routed tool count (`+K tools`).
+    2. **`LOAD MODEL`** *(shown only when cold in `/api/ps`)* — Warming RAM/GPU weights (eliminating the old bug where the bar climbed to `95%` and then flipped *backwards* to `"loading"`).
+    3. **`2/3 PROCESS`** — Reading/prefilling input tokens into KV cache (`sent Nt ✓ → 2/3 PROCESS → write`).
+    4. **`3/3 WRITE` / `3/3 TOOL`** — Locks in measured prefill time (`proc 1.4s ✓`) on the first token and tracks live output tokens vs. dynamic `replyTokenBudget` (`~142/600 tok`) with live generation `tok/s` (plus a live spinner while approved tools execute).
+  - Updated the post-reply receipt footer to use the exact same stage breakdown: `[Ministral-3-3B · (load Xs →) proc N tok (P tok/s) → wrote M/600 tok [bar] (W tok/s) · Ts]`, making previously hidden cold-load seconds explicit.
+
 ### Smart Intent Tool Routing, Open Web/Weather Tools, & 3B Speed Boost
 - **Fixed road-trip stress-test bugs**:
   - Added `<1 ms` **`ToolRouter`** (`WORKSPACE`, `WEB`, `WEATHER`, `SYSTEM`, `REASONING`; `/tools smart` default) so non-code prompts never see `WORKSPACE` tools (`index_project` can't fire during a road-trip question!) and casual chat sends `0` tool schemas.

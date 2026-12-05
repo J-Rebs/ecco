@@ -61,9 +61,9 @@ That's it—`./ecco` builds `target/ecco-cli.jar` if needed, quietly starts loca
 | `run_command` | `SYSTEM` | Runs a single `/bin/sh -c` terminal command | Mandatory `[y/N]`, `stdin` closed, `15s` timeout, `1,500`-char cap, `[!] CAUTION` banner on risky commands |
 | `escalate_to_thinker` (`/think`) | `REASONING` | Hands complex math/algorithm/design briefs to local 7B `--think-model`, unloading 3B first & returning after | Sequential RAM-safe swap; reasoning only (uses gathered context, cannot browse unseen files) |
 | `./plugins/*.json` (`/plugins`) | `SYSTEM` | Zero-compile drop-in command plugins (can be authored at *build time* with larger coding models & run 100% locally) | Mandatory `[y/N]`, POSIX single-quote shell escaping on `{{param}}`, hot-reload via `/plugins reload` (see [plugins/README.md](plugins/README.md)) |
-- **Automatic local deep-think relay & live progress bar**:
+- **Automatic local deep-think relay & stage-aware pipeline visualizer**:
   - For hard coding/reasoning tasks, the fast 3B local model can automatically hand off to a deeper local model (`--think-model`, default `mistral` 7B)—unloading 3B first, thinking with 7B safely via CPU `mmap`, then unloading 7B and returning (or trigger manually anytime with `/think <question>`).
-  - Displays a calm single-line progress bar (`reading` → `writing reply`) and then renders the complete answer in rich multicolor Markdown & native HTML (colored headings, bold/italic/strikethrough, clickable links, Unicode tables, syntax-highlighted code blocks, color-coded `ctx %` prompt, and a `tok/s` footer—toggle raw streaming anytime with `/stream on|off`).
+  - Displays a live single-line inference pipeline (`[1/3 SEND → (LOAD MODEL) → 2/3 PROCESS → 3/3 WRITE / TOOL]`) driven by real runtime callbacks + Ollama `/api/ps` warmth checks, followed by a matching `load → proc → wrote` speed receipt and rich multicolor Markdown & native HTML rendering (toggle raw streaming anytime with `/stream on|off`).
 
 Run `./ecco --help` for all CLI flags, type `/help` inside a session for interactive commands, or press **`Ctrl+C`** while Ecco is replying to interrupt mid-response without exiting (press `Ctrl+C` at the `you >` prompt to exit cleanly).
 

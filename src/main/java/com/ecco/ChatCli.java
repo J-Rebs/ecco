@@ -68,7 +68,6 @@ public class ChatCli {
     private static final Pattern LINE_RANGE_PATTERN = Pattern.compile("^(\\d+)-(\\d+)$");
     private static final Pattern RAW_TOOL_TOKEN_ARTIFACT = Pattern.compile("(?s)\\[TOOL_CALLS\\].*$");
     private static final int MAX_TOOL_STEPS = 4;
-    private static final int REPLY_BUDGET_TOKENS = 600;
 
     private final CliConfig config;
     private final ModelClient modelClient;
@@ -412,11 +411,14 @@ public class ChatCli {
                                     + "using the gathered facts above (do NOT output any tool calls)."));
                 }
                 int estPromptTokens = estimateMessagesTokens(turnMessages);
+                int replyBudget = modelClient.replyTokenBudget(currentModel);
+                String phaseLabel = step == 0 ? "ecco" : "step " + (step + 1);
 
                 AtomicBoolean printedHeader = new AtomicBoolean(false);
                 ChatTurnResult result;
                 double elapsedSec;
-                try (PhaseHandle phase = visualizer.startThinking("ecco", currentModel, estPromptTokens)) {
+                try (PhaseHandle phase = visualizer.startTurn(
+                        phaseLabel, currentModel, estPromptTokens, activeDefs.size(), replyBudget)) {
                     result = modelClient.chatWithTools(
                             currentModel,
                             turnMessages,
@@ -429,10 +431,9 @@ public class ChatCli {
                                     }
                                     out.print(piece);
                                     out.flush();
-                                } else {
-                                    phase.onTokenChunk();
                                 }
                             },
+                            phase,
                             cancellation);
                     elapsedSec = phase.elapsedSeconds();
                 }
@@ -481,7 +482,7 @@ public class ChatCli {
                     finalReply = "(Stopped extra tool call after reaching per-turn tool limit—ask a follow-up to continue.)";
                 }
                 String footer = result.metrics().hasData()
-                        ? visualizer.formatReplyFooter(currentModel, result.metrics(), REPLY_BUDGET_TOKENS, elapsedSec)
+                        ? visualizer.formatReplyFooter(currentModel, result.metrics(), replyBudget, elapsedSec)
                         : "";
                 if (streamMode) {
                     if (!printedHeader.get() && !finalReply.isBlank()) {
@@ -586,7 +587,15 @@ public class ChatCli {
         }
 
         try {
-            String output = tool.execute(call.arguments());
+            String output;
+            try (AutoCloseable ignored = visualizer.startToolExecution(tool.name())) {
+                output = tool.execute(call.arguments());
+            } catch (Exception e) {
+                if (e instanceof IOException io) {
+                    throw io;
+                }
+                throw new IOException(e.getMessage(), e);
+            }
             if (IndexProjectTool.NAME.equals(tool.name())) {
                 // Keep the shallow project index pinned in session memory so subsequent turns
                 // retain real file facts without re-scanning.
@@ -643,8 +652,9 @@ public class ChatCli {
         AtomicBoolean printedHeader = new AtomicBoolean(false);
         ChatTurnResult deepResult;
         double elapsedSec;
-        try (PhaseHandle phase = visualizer.startThinking(
-                "deep think", thinkModel, estimateMessagesTokens(deepMessages))) {
+        int thinkBudget = modelClient.replyTokenBudget(thinkModel);
+        try (PhaseHandle phase = visualizer.startTurn(
+                "deep think", thinkModel, estimateMessagesTokens(deepMessages), 0, thinkBudget)) {
             deepResult = modelClient.chatWithTools(
                     thinkModel,
                     deepMessages,
@@ -657,10 +667,9 @@ public class ChatCli {
                             }
                             out.print(piece);
                             out.flush();
-                        } else {
-                            phase.onTokenChunk();
                         }
                     },
+                    phase,
                     cancellation);
             elapsedSec = phase.elapsedSeconds();
         } finally {
@@ -678,7 +687,7 @@ public class ChatCli {
             }
         } else {
             String footer = deepResult.metrics().hasData()
-                    ? visualizer.formatReplyFooter(thinkModel, deepResult.metrics(), REPLY_BUDGET_TOKENS, elapsedSec)
+                    ? visualizer.formatReplyFooter(thinkModel, deepResult.metrics(), thinkBudget, elapsedSec)
                     : "";
             if (streamMode) {
                 if (!printedHeader.get() && !deepResult.content().isBlank()) {
@@ -765,8 +774,9 @@ public class ChatCli {
         AtomicBoolean printedHeader = new AtomicBoolean(false);
         ChatTurnResult result;
         double elapsedSec;
-        try (PhaseHandle phase = visualizer.startThinking(
-                "thinking", currentModel, estimateMessagesTokens(fallbackMsgs))) {
+        int replyBudget = modelClient.replyTokenBudget(currentModel);
+        try (PhaseHandle phase = visualizer.startTurn(
+                "thinking", currentModel, estimateMessagesTokens(fallbackMsgs), 0, replyBudget)) {
             result = modelClient.chatWithTools(
                     currentModel,
                     fallbackMsgs,
@@ -779,13 +789,14 @@ public class ChatCli {
                         out.print(piece);
                         out.flush();
                     },
+                    phase,
                     cancellation);
             elapsedSec = phase.elapsedSeconds();
         }
         out.println();
         if (result.metrics().hasData()) {
             out.println(visualizer.formatReplyFooter(
-                    currentModel, result.metrics(), REPLY_BUDGET_TOKENS, elapsedSec));
+                    currentModel, result.metrics(), replyBudget, elapsedSec));
         }
         out.flush();
         return result.content();

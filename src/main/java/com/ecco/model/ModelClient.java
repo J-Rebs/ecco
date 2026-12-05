@@ -95,6 +95,45 @@ public interface ModelClient {
     }
 
     /**
+     * Sends conversation messages with optional tool definitions and a real-time
+     * {@link InferenceObserver} for stage-by-stage terminal visualization.
+     */
+    default ChatTurnResult chatWithTools(
+            String modelName,
+            List<ChatMessage> messages,
+            List<ToolDefinition> tools,
+            Consumer<String> tokenConsumer,
+            InferenceObserver observer,
+            CancellationToken cancellationToken) throws IOException {
+        InferenceObserver obs = observer == null ? InferenceObserver.NOOP : observer;
+        obs.onSendingPayload(0, messages == null ? 0 : messages.size(), tools == null ? 0 : tools.size());
+        obs.onProcessingPrompt(isModelLoaded(modelName));
+        Consumer<String> wrappedConsumer = piece -> {
+            obs.onReplyChunk(piece);
+            if (tokenConsumer != null) {
+                tokenConsumer.accept(piece);
+            }
+        };
+        return chatWithTools(modelName, messages, tools, wrappedConsumer, cancellationToken);
+    }
+
+    /**
+     * Returns {@code true} if {@code modelName} is currently warm in runtime
+     * memory/VRAM (or if the backend does not expose residency state).
+     */
+    default boolean isModelLoaded(String modelName) {
+        return true;
+    }
+
+    /**
+     * Configured maximum output tokens per reply for {@code modelName} (used to
+     * scale reply progress bars accurately).
+     */
+    default int replyTokenBudget(String modelName) {
+        return 600;
+    }
+
+    /**
      * Releases the given model from local memory if supported by the backend.
      * Remote or stateless providers can leave this as a no-op.
      */
