@@ -309,7 +309,7 @@ class ChatCliTest {
         String userScript = String.join("\n",
                 "Check note.txt",
                 "y", // Approve read_file tool!
-                "Prove why 777 is divisible by 7",
+                "Prove algorithmically why 777 is divisible by 7",
                 "/exit") + "\n";
 
         StringWriter outputBuffer = new StringWriter();

@@ -49,11 +49,14 @@ class ModelProfileTest {
         assertEquals(0.3, mistral7bOn8Gb.temperature());
         assertEquals(1136, profile.recommendedMaxMemoryTokens(mistral7bOn8Gb));
 
-        // 3B Ministral (~2.15 GB) safely uses num_ctx=4096 + light Metal GPU offload (num_gpu=8) on M2.
+        // 3B Ministral (~2.15 GB) safely uses num_ctx=4096 + 20 Metal GPU layers on M2.
         ModelInferenceOptions ministral3bOn8Gb = profile.inferenceOptions(
                 MistralLocalProfile.RECOMMENDED_MODEL, MAC_M2_8GB);
         assertEquals(4096, ministral3bOn8Gb.numCtx());
-        assertEquals(8, ministral3bOn8Gb.numGpu());
+        assertEquals(20, ministral3bOn8Gb.numGpu());
+        assertEquals(256, ministral3bOn8Gb.numBatch());
+        assertEquals("10m", ministral3bOn8Gb.keepAlive());
+        assertEquals(600, ministral3bOn8Gb.numPredict());
         assertEquals(0.3, ministral3bOn8Gb.temperature());
         assertEquals(3184, profile.recommendedMaxMemoryTokens(ministral3bOn8Gb));
 

@@ -18,6 +18,10 @@ public interface Tool {
 
     String description();
 
+    default ToolCategory category() {
+        return ToolCategory.SYSTEM;
+    }
+
     /**
      * Explicit statement of what this tool CAN and CANNOT see/do, plus its hard
      * safety bounds. Shown in {@code /tools} so users and developers always know

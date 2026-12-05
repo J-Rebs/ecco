@@ -41,9 +41,10 @@ public record CliConfig(
     public static final int DEFAULT_MAX_MEMORY_MESSAGES = 40;
     public static final String DEFAULT_SYSTEM_PROMPT =
             "You are Ecco, a concise, direct local command-line AI assistant. "
-                    + "Reply in English unless asked otherwise. Never invent or guess file names, "
-                    + "programming languages, or code you have not seen—use index_project, list_files, "
-                    + "or read_file first, and state any tool scope limits honestly.";
+                    + "Reply in English unless asked otherwise. "
+                    + "Only use workspace file tools when the user asks about local files or code; "
+                    + "use web_search, fetch_url, or weather_climate when live web, route, or weather/climate facts help; "
+                    + "never invent unseen file names, URLs, or geographic facts.";
 
     public CliConfig {
         inferenceOverrides = inferenceOverrides == null ? ModelInferenceOptions.empty() : inferenceOverrides;
@@ -112,6 +113,8 @@ public record CliConfig(
         Integer numThread = envNumThread != null ? parsePositiveInt(envNumThread, "ECCO_NUM_THREAD") : null;
         String envTemp = firstNonBlank(env.get("ECCO_TEMPERATURE"));
         Double temperature = envTemp != null ? parseTemperature(envTemp, "ECCO_TEMPERATURE") : null;
+        String envPredict = firstNonBlank(env.get("ECCO_MAX_REPLY_TOKENS"));
+        Integer numPredict = envPredict != null ? parsePositiveInt(envPredict, "ECCO_MAX_REPLY_TOKENS") : null;
         List<Path> initialFiles = new ArrayList<>();
         boolean autoStartRuntime = true;
         boolean showHelp = false;
@@ -136,6 +139,7 @@ public record CliConfig(
                 case "--num-gpu" -> numGpu = parseNonNegativeInt(requireValue(args, ++i, arg), arg);
                 case "--num-thread" -> numThread = parsePositiveInt(requireValue(args, ++i, arg), arg);
                 case "--temperature" -> temperature = parseTemperature(requireValue(args, ++i, arg), arg);
+                case "--max-reply-tokens" -> numPredict = parsePositiveInt(requireValue(args, ++i, arg), arg);
                 case "--no-autostart" -> autoStartRuntime = false;
                 default -> throw new IllegalArgumentException("Unknown argument: " + arg + " (use --help for usage)");
             }
@@ -146,7 +150,7 @@ public record CliConfig(
         }
 
         ModelInferenceOptions inferenceOverrides = new ModelInferenceOptions(
-                numCtx, numGpu, numThread, null, null, null, null, temperature);
+                numCtx, numGpu, numThread, null, null, null, null, temperature, numPredict);
 
         return new CliConfig(
                 storageDir,
@@ -250,6 +254,7 @@ public record CliConfig(
                       --num-gpu <n>         Override GPU layers offloaded (0 = CPU-only mmap; default: auto-tuned, or $ECCO_NUM_GPU)
                       --num-thread <n>      Override CPU thread count (default: auto-tuned, or $ECCO_NUM_THREAD)
                       --temperature <f>     Override sampling temperature 0.0-2.0 (default: 0.3 for Mistral, or $ECCO_TEMPERATURE)
+                      --max-reply-tokens <n> Cap generated reply tokens per turn (default: 600 on 3B, or $ECCO_MAX_REPLY_TOKENS)
                       --no-autostart        Do not auto-start a local Ollama server process
                   -h, --help                Show this help message
                 """.formatted(

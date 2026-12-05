@@ -70,21 +70,26 @@ public final class MistralLocalProfile implements ModelProfile {
     public ModelInferenceOptions inferenceOptions(String modelName, HardwareProfile hardware) {
         if (hardware.isConstrainedMemory()) {
             // On 8 GB Macs:
-            // - 3B Ministral (~2.15 GB, GQA 4x) safely uses num_ctx=4096 (~210 MB KV cache)
-            //   and 8 Metal GPU layers (~650 MB wired) for fast replies + room for tool outputs.
+            // - 3B Ministral (~2.15 GB, 26 layers) safely offloads 20 layers (~1.6 GB) to
+            //   Apple Silicon Metal GPU with batch=256, keep_alive=10m, and max_out=600
+            //   for snappy 20+ tok/s replies while keeping ~550 MB pageable on CPU.
             // - 7B+ Mistral (~4.1 GB) stays at num_ctx=2048 and CPU mmap (num_gpu=0) so it never freezes.
             boolean compact3b = isCompact3bModel(modelName);
             int numCtx = compact3b ? 4096 : 2048;
-            int numGpu = (hardware.appleSilicon() && compact3b) ? 8 : 0;
+            int numGpu = (hardware.appleSilicon() && compact3b) ? 20 : 0;
+            int numBatch = compact3b ? 256 : 128;
+            String keepAlive = compact3b ? "10m" : "2m";
+            Integer numPredict = compact3b ? 600 : 700;
             return new ModelInferenceOptions(
                     numCtx,
                     numGpu,
                     hardware.recommendedCpuThreads(),
-                    128,
+                    numBatch,
                     true,
                     true,
-                    "2m",
-                    DEFAULT_TEMPERATURE);
+                    keepAlive,
+                    DEFAULT_TEMPERATURE,
+                    numPredict);
         }
         if (hardware.isModerateMemory()) {
             // ~16 GB machines: Metal/GPU acceleration fits comfortably with a 4K context cap.

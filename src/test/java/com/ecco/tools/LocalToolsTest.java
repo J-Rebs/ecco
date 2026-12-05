@@ -172,4 +172,39 @@ class LocalToolsTest {
         String withQuote = jct.execute(Map.of("message", "it's safe"));
         assertTrue(withQuote.contains("it's safe"));
     }
+
+    @Test
+    void toolRouterClassifiesIntentSoNonCodeQueriesNeverSeeWorkspaceTools() {
+        ToolRouter router = new ToolRouter();
+
+        // 1. Road-trip + January weather query -> WEB + WEATHER only (NO WORKSPACE!)
+        ToolRouter.RouteDecision roadTrip = router.route(
+                ToolRouter.Mode.SMART,
+                "moving back to san francisco, which route makes sense for early january balancing weather and web searches?",
+                false,
+                true,
+                List.of());
+        assertTrue(roadTrip.categories().contains(ToolCategory.WEB));
+        assertTrue(roadTrip.categories().contains(ToolCategory.WEATHER));
+        assertFalse(roadTrip.categories().contains(ToolCategory.WORKSPACE));
+
+        // 2. Code / file query -> WORKSPACE
+        ToolRouter.RouteDecision repoQuery = router.route(
+                ToolRouter.Mode.SMART,
+                "inspect ChatCli.java and explain the project classes",
+                false,
+                true,
+                List.of());
+        assertTrue(repoQuery.categories().contains(ToolCategory.WORKSPACE));
+        assertFalse(repoQuery.categories().contains(ToolCategory.WEATHER));
+
+        // 3. Casual chat -> 0 tool categories (saves schema tokens!)
+        ToolRouter.RouteDecision casual = router.route(
+                ToolRouter.Mode.SMART,
+                "hey there, how is your day going?",
+                false,
+                true,
+                List.of());
+        assertTrue(casual.isEmpty());
+    }
 }

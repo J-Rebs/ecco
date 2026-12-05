@@ -153,7 +153,8 @@ class OllamaModelClientTest {
         assertEquals(1024, customOptions.get("num_ctx").getAsInt());
         assertEquals(6, customOptions.get("num_gpu").getAsInt());
         assertEquals(3, customOptions.get("num_thread").getAsInt());
-        assertEquals(128, customOptions.get("num_batch").getAsInt());
+        assertEquals(256, customOptions.get("num_batch").getAsInt());
+        assertEquals(600, customOptions.get("num_predict").getAsInt());
 
         assertThrows(IllegalArgumentException.class, () -> new OllamaModelClient(baseUrl, 0));
         assertThrows(IllegalArgumentException.class, () -> new OllamaModelClient(baseUrl, -512));

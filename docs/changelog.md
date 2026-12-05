@@ -4,6 +4,19 @@ A concise log of architectural changes and local-inference experiments as Ecco e
 
 ## 2026-12-05 — 100%-Local 3-Tier Context, Permissioned Tools, Automatic Think Relay, & Progress Visualizer
 
+### Smart Intent Tool Routing, Open Web/Weather Tools, & 3B Speed Boost
+- **Fixed road-trip stress-test bugs**:
+  - Added `<1 ms` **`ToolRouter`** (`WORKSPACE`, `WEB`, `WEATHER`, `SYSTEM`, `REASONING`; `/tools smart` default) so non-code prompts never see `WORKSPACE` tools (`index_project` can't fire during a road-trip question!) and casual chat sends `0` tool schemas.
+  - Prevented raw `[TOOL_CALLS]...` token leaks when `MAX_TOOL_STEPS` is reached by adding an explicit final-synthesis prompt and stripping stray `[TOOL_CALLS]` artifacts.
+  - Filtered generic tool/chat words (`curl`, `web`, `search`, `tooling`) out of `LocalMemoryIndex` stopwords so meta-instructions don't trigger unrelated `autoRecall` hits.
+- **Built zero-API-key Web Search, Smarter Curler, & Weather/Climate tools (`com.ecco.tools`)**:
+  - `web_search` (`WebSearchTool`): queries official public JSON APIs—Wikipedia MediaWiki Search + REST lead summary, Hacker News Algolia (`source=tech`), or optional local `$ECCO_SEARXNG_URL` (avoiding anti-bot/CAPTCHA-gated HTML scraping).
+  - `fetch_url` (`FetchUrlTool`): fetches `http/https` pages, strips `<script>`/`<style>`/HTML tags, and returns clean readable text (`2,000`-char cap).
+  - `weather_climate` (`WeatherClimateTool`): powered by open-source **Open-Meteo** (zero API key)—returns live 5-day weather forecasts (°F, wind, rain, snowfall) *plus* historical monthly climate averages (`month=1..12` via Open-Meteo ERA5 archive: avg highs/lows, freezing nights, precipitation, snowfall).
+- **Speed tuning (and why not AirLLM)**:
+  - *Why not AirLLM:* AirLLM streams individual transformer layers off SSD on every single token to fit 70B models on small GPUs, which runs at ~0.05–0.1 tok/s (~10–20s per word) because SSD bandwidth (~2 GB/s) is ~50× slower than M2 unified memory (~100 GB/s).
+  - *What actually sped up local 3B:* Increased 3B Metal GPU offload from `8` → **`20` of 26 layers** (`num_gpu=20`, ~1.6 GB wired—still safe on 8 GB RAM), bumped `num_batch` to `256`, raised `keep_alive` to `10m` (eliminating 20s cold reloads while reading; still unloads immediately via `keep_alive: 0` on `/exit`), capped runaway essays (`num_predict=600`, `--max-reply-tokens`), and pruned unused tool schemas via `ToolRouter`.
+
 ### Extensible Plugin System & Path Resolution Fix
 - **One-shot path resolution (`ProjectIndexer` + `ReadFileTool`)**:
   - `ProjectIndexer` now formats indexed paths relative to the working directory when indexing subdirectories (e.g., `src/main/java/...` instead of `main/java/...`), and `ReadFileTool` falls back to case-insensitive unique filename/suffix lookup across the workspace (reporting candidates cleanly when ambiguous) so prompts like `"read fileinspector.java"` succeed in a single turn.

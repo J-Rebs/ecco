@@ -54,16 +54,17 @@ public class LocalMemoryIndex {
     private static final DateTimeFormatter DATE_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private static final Set<String> STOPWORDS = Set.of(
-            "a", "about", "all", "also", "an", "and", "any", "are", "as", "at", "be",
-            "better", "but", "by", "can", "could", "cutoff", "did", "do", "does",
-            "for", "from", "get", "got", "had", "has", "have", "he", "her", "here",
-            "him", "his", "how", "if", "in", "into", "is", "it", "its", "just",
-            "larger", "like", "make", "me", "more", "my", "need", "no", "not", "now",
-            "of", "ok", "on", "or", "our", "out", "please", "reply", "she", "should",
-            "so", "some", "tell", "that", "the", "their", "them", "then", "there",
-            "these", "they", "this", "to", "too", "up", "us", "want", "was", "we",
-            "were", "what", "when", "where", "which", "who", "why", "will", "window",
-            "with", "would", "you", "your");
+            "a", "about", "all", "also", "an", "and", "any", "are", "as", "at", "back", "be",
+            "better", "but", "by", "can", "code", "could", "curl", "curls", "cutoff", "did",
+            "do", "does", "few", "figure", "file", "files", "for", "from", "get", "going",
+            "got", "had", "has", "have", "he", "help", "her", "here", "hey", "him", "his",
+            "how", "if", "in", "into", "is", "it", "its", "just", "know", "larger", "let",
+            "like", "make", "makes", "me", "more", "most", "my", "need", "no", "not", "now",
+            "of", "ok", "on", "or", "our", "out", "please", "reply", "search", "searches",
+            "sense", "she", "should", "so", "some", "soom", "tell", "that", "the", "their",
+            "them", "then", "there", "these", "they", "this", "to", "too", "tool", "tooling",
+            "tools", "up", "us", "use", "using", "want", "was", "we", "web", "were", "what",
+            "when", "where", "which", "who", "why", "will", "window", "with", "would", "you", "your");
 
     public record SearchHit(
             String source,

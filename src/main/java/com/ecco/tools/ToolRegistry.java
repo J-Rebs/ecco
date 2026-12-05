@@ -84,10 +84,22 @@ public final class ToolRegistry {
     }
 
     public List<ToolDefinition> definitions(boolean includeThinkRelay, String thinkModelName) {
+        return definitionsForCategories(
+                java.util.EnumSet.allOf(ToolCategory.class),
+                includeThinkRelay,
+                thinkModelName);
+    }
+
+    public List<ToolDefinition> definitionsForCategories(
+            java.util.Set<ToolCategory> allowedCategories,
+            boolean includeThinkRelay,
+            String thinkModelName) {
         List<ToolDefinition> defs = new ArrayList<>();
-        for (RegisteredTool entry : entries.values()) {
-            if (entry.enabled()) {
-                defs.add(entry.tool().definition());
+        if (allowedCategories != null && !allowedCategories.isEmpty()) {
+            for (RegisteredTool entry : entries.values()) {
+                if (entry.enabled() && allowedCategories.contains(entry.tool().category())) {
+                    defs.add(entry.tool().definition());
+                }
             }
         }
         if (includeThinkRelay && thinkModelName != null && !thinkModelName.isBlank()) {

@@ -37,6 +37,11 @@ public final class IndexProjectTool implements Tool {
     }
 
     @Override
+    public ToolCategory category() {
+        return ToolCategory.WORKSPACE;
+    }
+
+    @Override
     public String description() {
         return "Build a shallow, factual index of a local project directory (detected build manifests, "
                 + "file paths, and top-level class/function names) and save it to context/project-index.md. "

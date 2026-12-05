@@ -17,7 +17,8 @@ public record ModelInferenceOptions(
         Boolean lowVram,
         Boolean useMmap,
         String keepAlive,
-        Double temperature) {
+        Double temperature,
+        Integer numPredict) {
 
     public ModelInferenceOptions {
         if (numCtx != null && numCtx <= 0) {
@@ -35,9 +36,25 @@ public record ModelInferenceOptions(
         if (temperature != null && (temperature < 0.0 || temperature > 2.0)) {
             throw new IllegalArgumentException("temperature must be between 0.0 and 2.0, got: " + temperature);
         }
+        if (numPredict != null && numPredict <= 0) {
+            throw new IllegalArgumentException("numPredict must be positive, got: " + numPredict);
+        }
     }
 
-    /** Convenience 7-arg constructor without temperature for existing callers/tests. */
+    /** Convenience 8-arg constructor without numPredict for existing callers/tests. */
+    public ModelInferenceOptions(
+            Integer numCtx,
+            Integer numGpu,
+            Integer numThread,
+            Integer numBatch,
+            Boolean lowVram,
+            Boolean useMmap,
+            String keepAlive,
+            Double temperature) {
+        this(numCtx, numGpu, numThread, numBatch, lowVram, useMmap, keepAlive, temperature, null);
+    }
+
+    /** Convenience 7-arg constructor without temperature or numPredict for existing callers/tests. */
     public ModelInferenceOptions(
             Integer numCtx,
             Integer numGpu,
@@ -46,11 +63,11 @@ public record ModelInferenceOptions(
             Boolean lowVram,
             Boolean useMmap,
             String keepAlive) {
-        this(numCtx, numGpu, numThread, numBatch, lowVram, useMmap, keepAlive, null);
+        this(numCtx, numGpu, numThread, numBatch, lowVram, useMmap, keepAlive, null, null);
     }
 
     public static ModelInferenceOptions empty() {
-        return new ModelInferenceOptions(null, null, null, null, null, null, null, null);
+        return new ModelInferenceOptions(null, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -69,7 +86,8 @@ public record ModelInferenceOptions(
                 overrides.lowVram != null ? overrides.lowVram : this.lowVram,
                 overrides.useMmap != null ? overrides.useMmap : this.useMmap,
                 overrides.keepAlive != null ? overrides.keepAlive : this.keepAlive,
-                overrides.temperature != null ? overrides.temperature : this.temperature);
+                overrides.temperature != null ? overrides.temperature : this.temperature,
+                overrides.numPredict != null ? overrides.numPredict : this.numPredict);
     }
 
     public boolean hasOptionsObjectFields() {
@@ -79,7 +97,8 @@ public record ModelInferenceOptions(
                 || numBatch != null
                 || lowVram != null
                 || useMmap != null
-                || temperature != null;
+                || temperature != null
+                || numPredict != null;
     }
 
     public String summary() {
@@ -98,6 +117,9 @@ public record ModelInferenceOptions(
         }
         if (temperature != null) {
             parts.add("temp=" + temperature);
+        }
+        if (numPredict != null) {
+            parts.add("max_out=" + numPredict);
         }
         if (Boolean.TRUE.equals(lowVram)) {
             parts.add("low_vram");

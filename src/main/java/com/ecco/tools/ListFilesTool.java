@@ -33,6 +33,11 @@ public final class ListFilesTool implements Tool {
     }
 
     @Override
+    public ToolCategory category() {
+        return ToolCategory.WORKSPACE;
+    }
+
+    @Override
     public String description() {
         return "List files inside a local directory up to depth 7 (skips .git, target, node_modules, ecco-chats).";
     }

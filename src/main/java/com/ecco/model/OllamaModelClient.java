@@ -283,6 +283,9 @@ public class OllamaModelClient implements ModelClient {
             if (resolvedOptions.temperature() != null) {
                 options.addProperty("temperature", resolvedOptions.temperature());
             }
+            if (resolvedOptions.numPredict() != null) {
+                options.addProperty("num_predict", resolvedOptions.numPredict());
+            }
             payload.add("options", options);
         }
 

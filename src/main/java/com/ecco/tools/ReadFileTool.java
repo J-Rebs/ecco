@@ -48,6 +48,11 @@ public final class ReadFileTool implements Tool {
     }
 
     @Override
+    public ToolCategory category() {
+        return ToolCategory.WORKSPACE;
+    }
+
+    @Override
     public String description() {
         return "Read a local UTF-8 text file (optionally a start_line..end_line slice). "
                 + "Use this before making claims about a file's internal code or contents.";

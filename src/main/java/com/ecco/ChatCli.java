@@ -19,6 +19,7 @@ import com.ecco.model.ToolCall;
 import com.ecco.model.ToolDefinition;
 import com.ecco.runtime.LocalRuntime;
 import com.ecco.storage.PlainTextSessionStore;
+import com.ecco.tools.FetchUrlTool;
 import com.ecco.tools.IndexProjectTool;
 import com.ecco.tools.ListFilesTool;
 import com.ecco.tools.ReadFileTool;
@@ -26,6 +27,10 @@ import com.ecco.tools.RunCommandTool;
 import com.ecco.tools.Tool;
 import com.ecco.tools.ToolRegistry;
 import com.ecco.tools.ToolRegistry.RegisteredTool;
+import com.ecco.tools.ToolRouter;
+import com.ecco.tools.ToolRouter.RouteDecision;
+import com.ecco.tools.WeatherClimateTool;
+import com.ecco.tools.WebSearchTool;
 import com.ecco.tools.plugin.PluginLoader;
 import com.ecco.tools.plugin.PluginLoader.LoadReport;
 import com.ecco.tools.plugin.ToolPlugin.ToolPluginContext;
@@ -61,8 +66,9 @@ import java.util.regex.Pattern;
 public class ChatCli {
 
     private static final Pattern LINE_RANGE_PATTERN = Pattern.compile("^(\\d+)-(\\d+)$");
-    private static final int MAX_TOOL_STEPS = 3;
-    private static final int REPLY_BUDGET_TOKENS = 512;
+    private static final Pattern RAW_TOOL_TOKEN_ARTIFACT = Pattern.compile("(?s)\\[TOOL_CALLS\\].*$");
+    private static final int MAX_TOOL_STEPS = 4;
+    private static final int REPLY_BUDGET_TOKENS = 600;
 
     private final CliConfig config;
     private final ModelClient modelClient;
@@ -71,6 +77,7 @@ public class ChatCli {
     private final FileInspector fileInspector;
     private final LocalMemoryIndex memoryIndex;
     private final ToolRegistry toolRegistry;
+    private final ToolRouter toolRouter = new ToolRouter();
     private final ProgressVisualizer visualizer;
     private final ReplyRenderer replyRenderer;
     private final LocalRuntime localRuntime;
@@ -79,7 +86,7 @@ public class ChatCli {
 
     private String currentModel;
     private String thinkModel;
-    private boolean toolsEnabled = true;
+    private ToolRouter.Mode toolMode = ToolRouter.Mode.SMART;
     private boolean streamMode = false;
     private SessionMemory memory;
     private Path currentSessionFile;
@@ -165,6 +172,9 @@ public class ChatCli {
         }
         registry.register(new ReadFileTool(inspector));
         registry.register(new ListFilesTool(inspector));
+        registry.register(new WebSearchTool());
+        registry.register(new FetchUrlTool());
+        registry.register(new WeatherClimateTool());
         registry.register(new RunCommandTool());
         return registry;
     }
@@ -377,9 +387,16 @@ public class ChatCli {
         activeRequest.set(cancellation);
         try {
             boolean canRelay = canUseThinkRelay();
-            List<ToolDefinition> toolDefs = toolsEnabled
-                    ? toolRegistry.definitions(canRelay, thinkModel)
-                    : List.of();
+            RouteDecision routeDecision = toolRouter.route(
+                    toolMode,
+                    userInput,
+                    !attachedFiles.isEmpty(),
+                    canRelay,
+                    toolRegistry.registeredEntries());
+            List<ToolDefinition> toolDefs = toolRegistry.definitionsForCategories(
+                    routeDecision.categories(),
+                    routeDecision.includeThinkRelay(),
+                    thinkModel);
 
             String finalReply = "";
             for (int step = 0; step <= MAX_TOOL_STEPS; step++) {
@@ -387,6 +404,13 @@ public class ChatCli {
                     break;
                 }
                 List<ToolDefinition> activeDefs = (step < MAX_TOOL_STEPS) ? toolDefs : List.of();
+                if (step == MAX_TOOL_STEPS && step > 0) {
+                    // Explicitly instruct the model to synthesize its final answer without emitting
+                    // raw [TOOL_CALLS] tokens once activeDefs is emptied.
+                    turnMessages.add(ChatMessage.of(Role.USER,
+                            "Tool call limit reached for this turn. Answer the original question directly "
+                                    + "using the gathered facts above (do NOT output any tool calls)."));
+                }
                 int estPromptTokens = estimateMessagesTokens(turnMessages);
 
                 AtomicBoolean printedHeader = new AtomicBoolean(false);
@@ -443,7 +467,7 @@ public class ChatCli {
                         break;
                     }
 
-                    // Handle permissioned local tools (file reads, dir listings, terminal commands).
+                    // Handle permissioned local tools (file reads, web search, weather, shell commands).
                     turnMessages.add(ChatMessage.assistantToolCalls(result.content(), result.toolCalls()));
                     for (ToolCall call : result.toolCalls()) {
                         String toolOutput = runPermissionedTool(call);
@@ -452,7 +476,10 @@ public class ChatCli {
                     continue;
                 }
 
-                finalReply = result.content();
+                finalReply = stripRawToolCallArtifact(result.content());
+                if (finalReply.isBlank() && result.content().contains("[TOOL_CALLS]")) {
+                    finalReply = "(Stopped extra tool call after reaching per-turn tool limit—ask a follow-up to continue.)";
+                }
                 String footer = result.metrics().hasData()
                         ? visualizer.formatReplyFooter(currentModel, result.metrics(), REPLY_BUDGET_TOKENS, elapsedSec)
                         : "";
@@ -902,7 +929,7 @@ public class ChatCli {
         out.println("Attached     : " + (attachedFiles.isEmpty() ? "(none)" : String.join(", ", attachedFiles.keySet())));
         out.println("Context files: " + (loadedContexts.isEmpty() ? "(none)" : String.join(", ", loadedContexts.keySet())));
         out.println("Think relay  : " + (canUseThinkRelay() ? thinkModel + " (auto + /think)" : "(same as active model)"));
-        out.println("Local tools  : " + (toolsEnabled ? "enabled (y/N approval required)" : "disabled"));
+        out.println("Local tools  : " + toolMode.name().toLowerCase() + " routing (y/N approval required)");
     }
 
     private void handleThinkCommand(String question) {
@@ -1021,30 +1048,44 @@ public class ChatCli {
     }
 
     private void handleToolsCommand(String argument) {
-        if (argument.equalsIgnoreCase("on")) {
-            toolsEnabled = true;
-            out.println("Enabled permissioned local tools & automatic think relay.");
+        String arg = argument.trim().toLowerCase();
+        if (arg.equals("smart") || arg.equals("on")) {
+            toolMode = ToolRouter.Mode.SMART;
+            out.println("Tool routing: SMART (sends only categories matching your prompt—fastest & safest for 3B).");
             return;
         }
-        if (argument.equalsIgnoreCase("off")) {
-            toolsEnabled = false;
+        if (arg.equals("all")) {
+            toolMode = ToolRouter.Mode.ALL;
+            out.println("Tool routing: ALL (sends every enabled tool schema on every turn).");
+            printActiveToolBudgetNotice();
+            return;
+        }
+        if (arg.equals("off")) {
+            toolMode = ToolRouter.Mode.OFF;
             out.println("Disabled local tools & automatic think relay.");
             return;
         }
-        out.println("Local tools: " + (toolsEnabled ? "enabled" : "disabled") + " (use `/tools on` or `/tools off`)");
+        out.println("Tool routing mode: " + toolMode + " (change via `/tools smart`, `/tools all`, or `/tools off`)");
         printActiveToolBudgetNotice();
-        out.println("All filesystem and shell tools require explicit [y/N] confirmation and state their limits:");
+        out.println("All tools require explicit [y/N] confirmation and state their scope & limits:");
         for (RegisteredTool entry : toolRegistry.registeredEntries()) {
             String state = entry.enabled() ? "enabled" : "disabled";
-            out.println("  - " + entry.tool().name() + " [" + state + " · " + entry.source() + "]: "
-                    + entry.tool().description());
+            out.println("  - " + entry.tool().name() + " [" + entry.tool().category() + " · "
+                    + state + " · " + entry.source() + "]: " + entry.tool().description());
             out.println("      Limits: " + entry.tool().scopeAndLimits());
         }
         if (canUseThinkRelay()) {
             out.println("  - " + ToolRegistry.ESCALATE_TO_THINKER_TOOL
-                    + " [automatic · built-in]: hands complex reasoning to local `" + thinkModel + "` and returns.");
+                    + " [REASONING · automatic · built-in]: hands complex reasoning to local `" + thinkModel + "` and returns.");
             out.println("      Limits: Reasoning only (cannot browse unseen files on its own; relies on gathered context).");
         }
+    }
+
+    static String stripRawToolCallArtifact(String text) {
+        if (text == null || !text.contains("[TOOL_CALLS]")) {
+            return text == null ? "" : text;
+        }
+        return RAW_TOOL_TOKEN_ARTIFACT.matcher(text).replaceFirst("").strip();
     }
 
     private void handlePluginsCommand(String argument) {
@@ -1523,7 +1564,7 @@ public class ChatCli {
                   /think <question>          Hand off directly to the deeper local thinking model
                   /compact                   Compress conversation into scrolling summary to reclaim context
                   /recall <keywords>         Search past sessions & context files via local BM25
-                  /tools [on|off]            Show tools, scope limits, & toggle tool calling
+                  /tools [smart|all|off]     Show tools, scope limits, & set intent routing mode
                   /plugins [reload|...]      List, hot-reload, or enable/disable ./plugins/*.json tools
                   /stream [on|off]           Toggle formatted block replies (default) vs raw token streaming
                   /file <path> [a-b] [q]     Inspect a file/dir (optional line range & question; alias: /read)
