@@ -1,7 +1,10 @@
 package com.ecco.model;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -13,6 +16,37 @@ public record ToolDefinition(String name, String description, JsonObject paramet
         Objects.requireNonNull(name, "name must not be null");
         Objects.requireNonNull(description, "description must not be null");
         Objects.requireNonNull(parametersSchema, "parametersSchema must not be null");
+    }
+
+    /**
+     * Concise builder for tools whose parameters are simple strings, avoiding
+     * 15+ lines of {@link JsonObject} boilerplate inside small single-file plugins.
+     */
+    public static ToolDefinition stringSchema(
+            String name,
+            String description,
+            Map<String, String> parameterDescriptions,
+            List<String> requiredParameters) {
+        JsonObject props = new JsonObject();
+        if (parameterDescriptions != null) {
+            for (Map.Entry<String, String> entry : parameterDescriptions.entrySet()) {
+                JsonObject p = new JsonObject();
+                p.addProperty("type", "string");
+                p.addProperty("description", entry.getValue());
+                props.add(entry.getKey(), p);
+            }
+        }
+        JsonArray req = new JsonArray();
+        if (requiredParameters != null) {
+            for (String r : requiredParameters) {
+                req.add(r);
+            }
+        }
+        JsonObject schema = new JsonObject();
+        schema.addProperty("type", "object");
+        schema.add("properties", props);
+        schema.add("required", req);
+        return new ToolDefinition(name, description, schema);
     }
 
     public JsonObject toOllamaToolJson() {

@@ -37,23 +37,25 @@ import java.util.regex.Pattern;
 public final class ToolForge {
 
     private static final Pattern JAVA_FENCE = Pattern.compile("(?is)```(?:java)?\\s*\\n(.*?)```");
-    private static final Pattern TEST_ARGS_LINE = Pattern.compile("(?m)^\\s*TEST_ARGS\\s*:\\s*(\\{.*\\})\\s*$");
+    private static final Pattern TEST_ARGS_LINE = Pattern.compile(
+            "(?im)^\\s*[`*_]*TEST_ARGS[`*_]*\\s*:\\s*`*(\\{.*?\\})`*\\s*$");
 
     private static final String FORGE_SYSTEM_PROMPT = """
             You write small, finite, auditable single-file Java 21 tools for Ecco.
             Output ONLY two things:
             1. First line: `TEST_ARGS: {"param":"sample_value"}` (concrete sample inputs to smoke-test the tool offline/locally).
-            2. One ```java fenced block containing a single `public final class <Name>Tool implements Tool` (NO `package` statement, <= 120 lines).
+            2. One ```java fenced block containing a single `public final class <Name>Tool implements Tool` (NO `package` statement, <= 90 lines).
 
             Hard rules enforced by the compiler & safety auditor:
-            - Allowed imports: `com.ecco.tools.Tool`, `com.ecco.tools.ToolCategory`, `com.ecco.model.ToolDefinition`, `com.google.gson.*`, and standard `java.*` (`java.nio.file.*`, `java.net.http.*`, `java.time.*`, `java.util.*`, `java.io.IOException`).
+            - Allowed imports: `com.ecco.tools.Tool`, `com.ecco.model.ToolDefinition`, `java.nio.file.*`, `java.net.http.*`, `java.time.*`, `java.util.*`, `java.io.IOException`.
             - FORBIDDEN: `ProcessBuilder`, `Runtime.getRuntime()`, `System.exit`, `Files.write*`, `Files.delete*`, `FileWriter`, `FileOutputStream`, `setAccessible`. Tools must be read-only or pure computation!
-            - Implement every required method on `com.ecco.tools.Tool`:
+            - Implement every required method concisely on `com.ecco.tools.Tool`:
               - `public String name()` -> lowercase `snake_case`
               - `public String description()` -> concise 1-sentence summary
-              - `public Set<String> triggerKeywords()` -> 3-6 lowercase trigger words so ToolRouter routes it
+              - `public Set<String> triggerKeywords()` -> `Set.of("kw1", "kw2", "kw3")`
               - `public String scopeAndLimits()` -> honest 1-sentence statement of what it CAN and CANNOT do
-              - `public ToolDefinition definition()` -> build `JsonObject` schema (`type: "object"`, `properties`, `required`) and `return new ToolDefinition(name(), description(), schema);`
+              - `public ToolDefinition definition()` -> USE THE 1-LINE HELPER:
+                `return ToolDefinition.stringSchema(name(), description(), Map.of("param", "description"), List.of("param"));`
               - `public String describeAction(Map<String, String> arguments)`
               - `public String execute(Map<String, String> arguments) throws IOException` -> return concise plain text (<= 1800 chars), returning `"[error] ..."` on missing/bad input.
             """;

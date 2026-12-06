@@ -12,24 +12,28 @@ import javax.tools.ToolProvider;
 import java.io.File;
 import java.io.IOException;
 import java.net.URISyntaxException;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.CodeSource;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Compiles and loads standalone single-file {@code .java} {@link Tool} plugins
  * at runtime using JDK 21's built-in {@link JavaCompiler} (~100–200 ms, zero Maven
- * invocation required) and wraps every loaded tool in {@link SafeToolGuard}.
+ * invocation required), loads compiled bytecode into an isolated in-memory
+ * {@link ClassLoader} (deleting temporary compiler files immediately), and wraps
+ * every loaded tool in {@link SafeToolGuard}.
  */
 public final class JavaSourceToolCompiler {
 
@@ -111,20 +115,15 @@ public final class JavaSourceToolCompiler {
                         diagLines.isEmpty() ? List.of("Compilation failed.") : List.copyOf(diagLines));
             }
 
-            // Load compiled class bytes while keeping classloader open for inner/helper classes if any.
-            URLClassLoader loader = new URLClassLoader(
-                    new URL[]{outDir.toUri().toURL()},
-                    Tool.class.getClassLoader());
+            Map<String, byte[]> classBytes = readAllClassBytes(outDir);
+            ClassLoader loader = new ByteMapClassLoader(classBytes, Tool.class.getClassLoader());
             Class<?> loaded = Class.forName(fqcn, true, loader);
             if (!Tool.class.isAssignableFrom(loaded)) {
-                loader.close();
                 return new CompileResult(false, null, simpleName,
                         List.of("Class '" + fqcn + "' must implement `com.ecco.tools.Tool`."));
             }
             Tool rawInstance = (Tool) loaded.getDeclaredConstructor().newInstance();
-            // Eagerly resolve any helper classes before temp dir cleanup on JVM exit.
             rawInstance.definition();
-            workDir.toFile().deleteOnExit();
 
             return new CompileResult(true, new SafeToolGuard(rawInstance), simpleName, List.of());
         } catch (ReflectiveOperationException e) {
@@ -135,6 +134,35 @@ public final class JavaSourceToolCompiler {
         } catch (IOException | RuntimeException e) {
             return new CompileResult(false, null, simpleName,
                     List.of("Compiler/loader error: " + e.getMessage()));
+        } finally {
+            deleteQuietlyRecursive(workDir);
+        }
+    }
+
+    private static Map<String, byte[]> readAllClassBytes(Path outDir) throws IOException {
+        Map<String, byte[]> map = new HashMap<>();
+        try (Stream<Path> s = Files.walk(outDir)) {
+            for (Path p : s.filter(Files::isRegularFile).toList()) {
+                String rel = outDir.relativize(p).toString().replace(File.separatorChar, '/');
+                if (rel.endsWith(".class")) {
+                    String className = rel.substring(0, rel.length() - ".class".length()).replace('/', '.');
+                    map.put(className, Files.readAllBytes(p));
+                }
+            }
+        }
+        return map;
+    }
+
+    private static void deleteQuietlyRecursive(Path dir) {
+        if (dir == null || !Files.exists(dir)) {
+            return;
+        }
+        try (Stream<Path> s = Files.walk(dir)) {
+            for (Path p : s.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(p);
+            }
+        } catch (IOException ignored) {
+            // Best-effort temp cleanup.
         }
     }
 
@@ -161,6 +189,24 @@ public final class JavaSourceToolCompiler {
             }
         } catch (URISyntaxException | SecurityException ignored) {
             // Best-effort classpath augmentation.
+        }
+    }
+
+    private static final class ByteMapClassLoader extends ClassLoader {
+        private final Map<String, byte[]> classes;
+
+        ByteMapClassLoader(Map<String, byte[]> classes, ClassLoader parent) {
+            super(parent);
+            this.classes = classes;
+        }
+
+        @Override
+        protected Class<?> findClass(String name) throws ClassNotFoundException {
+            byte[] bytes = classes.get(name);
+            if (bytes == null) {
+                throw new ClassNotFoundException(name);
+            }
+            return defineClass(name, bytes, 0, bytes.length);
         }
     }
 }

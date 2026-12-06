@@ -182,6 +182,35 @@ class ToolForgeAndComposerTest {
     }
 
     @Test
+    void stringSchemaHelperTempCleanupAndForgivingTestArgsParsing() throws IOException {
+        // 1. One-line schema helper produces a valid JSON-schema ToolDefinition.
+        ToolDefinition def = ToolDefinition.stringSchema(
+                "demo_tool", "Demo tool", Map.of("text", "Input text"), List.of("text"));
+        assertEquals("object", def.parametersSchema().get("type").getAsString());
+        assertTrue(def.parametersSchema().getAsJsonObject("properties").has("text"));
+        assertEquals("text", def.parametersSchema().getAsJsonArray("required").get(0).getAsString());
+
+        // 2. TEST_ARGS tolerates markdown decoration small models often add (backticks / bold).
+        assertEquals("hi", ToolForge.extractTestArgs("**TEST_ARGS**: `{\"text\":\"hi\"}`").get("text"));
+        assertEquals("hi", ToolForge.extractTestArgs("TEST_ARGS: {\"text\":\"hi\"}").get("text"));
+
+        // 3. Compiling must not leave ecco-javac-* temp directories behind.
+        Path tmp = Path.of(System.getProperty("java.io.tmpdir"));
+        long before;
+        try (var s = Files.list(tmp)) {
+            before = s.filter(p -> p.getFileName().toString().startsWith("ecco-javac-")).count();
+        }
+        var result = new JavaSourceToolCompiler().compileFromSource(VALID_WORD_COUNT_TOOL_JAVA);
+        assertTrue(result.success(), result::formattedDiagnostics);
+        long after;
+        try (var s = Files.list(tmp)) {
+            after = s.filter(p -> p.getFileName().toString().startsWith("ecco-javac-")).count();
+        }
+        assertEquals(before, after);
+        assertEquals("Words: 3, Chars: 11", result.tool().execute(Map.of("text", "one two six")));
+    }
+
+    @Test
     void toolComposerBreaksDuplicateLoopsAndExpandsFollowUpUrlCategory() {
         ToolComposer composer = new ToolComposer(4);
         ToolCall first = new ToolCall("search_files", Map.of("query", "ToolRouter", "path", "src"));
