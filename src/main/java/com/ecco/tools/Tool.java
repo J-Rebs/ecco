@@ -23,6 +23,14 @@ public interface Tool {
     }
 
     /**
+     * Optional lowercase trigger keywords for {@link ToolRouter} so individual
+     * plugins can be routed onto a turn without exposing unrelated tools.
+     */
+    default java.util.Set<String> triggerKeywords() {
+        return java.util.Set.of();
+    }
+
+    /**
      * Explicit statement of what this tool CAN and CANNOT see/do, plus its hard
      * safety bounds. Shown in {@code /tools} so users and developers always know
      * Ecco's current tool boundaries.

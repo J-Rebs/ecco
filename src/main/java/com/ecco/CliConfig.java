@@ -19,6 +19,7 @@ import java.util.Optional;
 public record CliConfig(
         Path storageDir,
         Path pluginsDir,
+        Path piazzaDir,
         String provider,
         String model,
         String thinkModel,
@@ -29,6 +30,9 @@ public record CliConfig(
         ModelInferenceOptions inferenceOverrides,
         String systemPrompt,
         List<Path> initialFiles,
+        String oneShotAsk,
+        String patternName,
+        String initialSpace,
         boolean autoStartRuntime,
         boolean showHelp) {
 
@@ -37,6 +41,7 @@ public record CliConfig(
     public static final String DEFAULT_THINK_MODEL = MistralLocalProfile.RECOMMENDED_THINK_MODEL;
     public static final String DEFAULT_STORAGE_DIR = "./ecco-chats";
     public static final String DEFAULT_PLUGINS_DIR = "./plugins";
+    public static final String DEFAULT_PIAZZA_DIR = "./piazza";
     public static final int DEFAULT_MAX_MEMORY_TOKENS = 4096;
     public static final int DEFAULT_MAX_MEMORY_MESSAGES = 40;
     public static final String DEFAULT_SYSTEM_PROMPT =
@@ -48,8 +53,31 @@ public record CliConfig(
                     + "never invent unseen file names, URLs, highway directions, or geographic facts.";
 
     public CliConfig {
+        pluginsDir = pluginsDir == null ? expandPath(DEFAULT_PLUGINS_DIR) : pluginsDir;
+        piazzaDir = piazzaDir == null ? expandPath(DEFAULT_PIAZZA_DIR) : piazzaDir;
         inferenceOverrides = inferenceOverrides == null ? ModelInferenceOptions.empty() : inferenceOverrides;
         initialFiles = initialFiles == null ? List.of() : List.copyOf(initialFiles);
+    }
+
+    /** Convenience 14-arg constructor for existing callers/tests. */
+    public CliConfig(
+            Path storageDir,
+            Path pluginsDir,
+            String provider,
+            String model,
+            String thinkModel,
+            String host,
+            String apiKey,
+            Integer maxMemoryTokensOverride,
+            int maxMemoryMessages,
+            ModelInferenceOptions inferenceOverrides,
+            String systemPrompt,
+            List<Path> initialFiles,
+            boolean autoStartRuntime,
+            boolean showHelp) {
+        this(storageDir, pluginsDir, expandPath(DEFAULT_PIAZZA_DIR), provider, model, thinkModel, host, apiKey,
+                maxMemoryTokensOverride, maxMemoryMessages, inferenceOverrides, systemPrompt,
+                initialFiles, null, null, null, autoStartRuntime, showHelp);
     }
 
     /** Convenience constructor without pluginsDir for existing callers/tests. */
@@ -67,9 +95,10 @@ public record CliConfig(
             List<Path> initialFiles,
             boolean autoStartRuntime,
             boolean showHelp) {
-        this(storageDir, expandPath(DEFAULT_PLUGINS_DIR), provider, model, thinkModel, host, apiKey,
+        this(storageDir, expandPath(DEFAULT_PLUGINS_DIR), expandPath(DEFAULT_PIAZZA_DIR),
+                provider, model, thinkModel, host, apiKey,
                 maxMemoryTokensOverride, maxMemoryMessages, inferenceOverrides, systemPrompt,
-                initialFiles, autoStartRuntime, showHelp);
+                initialFiles, null, null, null, autoStartRuntime, showHelp);
     }
 
     /** Convenience constructor for callers/tests that do not specify thinkModel, initial files, or autoStart flags. */
@@ -84,9 +113,15 @@ public record CliConfig(
             ModelInferenceOptions inferenceOverrides,
             String systemPrompt,
             boolean showHelp) {
-        this(storageDir, expandPath(DEFAULT_PLUGINS_DIR), provider, model, DEFAULT_THINK_MODEL, host, apiKey,
+        this(storageDir, expandPath(DEFAULT_PLUGINS_DIR), expandPath(DEFAULT_PIAZZA_DIR),
+                provider, model, DEFAULT_THINK_MODEL, host, apiKey,
                 maxMemoryTokensOverride, maxMemoryMessages, inferenceOverrides, systemPrompt,
-                List.of(), true, showHelp);
+                List.of(), null, null, null, true, showHelp);
+    }
+
+    public boolean isOneShot() {
+        return (oneShotAsk != null && !oneShotAsk.isBlank())
+                || (patternName != null && !patternName.isBlank());
     }
 
     public static CliConfig parseArgs(String[] args) {
@@ -98,6 +133,8 @@ public record CliConfig(
         Path storageDir = envStorage != null ? expandPath(envStorage) : null;
         String envPlugins = firstNonBlank(env.get("ECCO_PLUGINS_DIR"), DEFAULT_PLUGINS_DIR);
         Path pluginsDir = expandPath(envPlugins);
+        String envPiazza = firstNonBlank(env.get("ECCO_PIAZZA_DIR"), DEFAULT_PIAZZA_DIR);
+        Path piazzaDir = expandPath(envPiazza);
         String provider = firstNonBlank(env.get("ECCO_PROVIDER"), DEFAULT_PROVIDER);
         String model = firstNonBlank(env.get("ECCO_MODEL"), DEFAULT_MODEL);
         String thinkModel = firstNonBlank(env.get("ECCO_THINK_MODEL"), DEFAULT_THINK_MODEL);
@@ -117,6 +154,9 @@ public record CliConfig(
         String envPredict = firstNonBlank(env.get("ECCO_MAX_REPLY_TOKENS"));
         Integer numPredict = envPredict != null ? parsePositiveInt(envPredict, "ECCO_MAX_REPLY_TOKENS") : null;
         List<Path> initialFiles = new ArrayList<>();
+        String oneShotAsk = null;
+        String patternName = null;
+        String initialSpace = firstNonBlank(env.get("ECCO_SPACE"));
         boolean autoStartRuntime = true;
         boolean showHelp = false;
 
@@ -126,6 +166,10 @@ public record CliConfig(
                 case "-h", "--help" -> showHelp = true;
                 case "-s", "--storage" -> storageDir = expandPath(requireValue(args, ++i, arg));
                 case "--plugins" -> pluginsDir = expandPath(requireValue(args, ++i, arg));
+                case "--piazza" -> piazzaDir = expandPath(requireValue(args, ++i, arg));
+                case "-a", "--ask" -> oneShotAsk = requireValue(args, ++i, arg);
+                case "--pattern" -> patternName = requireValue(args, ++i, arg);
+                case "--space" -> initialSpace = requireValue(args, ++i, arg);
                 case "-p", "--provider" -> provider = requireValue(args, ++i, arg);
                 case "-m", "--model" -> model = requireValue(args, ++i, arg);
                 case "--think-model" -> thinkModel = requireValue(args, ++i, arg);
@@ -156,6 +200,7 @@ public record CliConfig(
         return new CliConfig(
                 storageDir,
                 pluginsDir,
+                piazzaDir,
                 provider,
                 model,
                 thinkModel,
@@ -166,6 +211,9 @@ public record CliConfig(
                 inferenceOverrides,
                 systemPrompt,
                 initialFiles,
+                oneShotAsk,
+                patternName,
+                initialSpace,
                 autoStartRuntime,
                 showHelp);
     }
@@ -174,6 +222,7 @@ public record CliConfig(
         return new CliConfig(
                 resolvedStorageDir,
                 pluginsDir,
+                piazzaDir,
                 provider,
                 model,
                 thinkModel,
@@ -184,6 +233,9 @@ public record CliConfig(
                 inferenceOverrides,
                 systemPrompt,
                 initialFiles,
+                oneShotAsk,
+                patternName,
+                initialSpace,
                 autoStartRuntime,
                 showHelp);
     }
@@ -239,6 +291,10 @@ public record CliConfig(
                 Usage: ./ecco [options]   (or: java -jar target/ecco-cli.jar [options])
 
                 Options:
+                  -a, --ask <prompt>        One-shot / Unix pipe mode: answer once (reads piped stdin if present) & exit
+                      --pattern <name>      Apply a Piazza pattern (./piazza/patterns/<name>.md) to piped stdin or --ask
+                      --space <name>        Join a shared plain-text Piazza space (./piazza/spaces/<name>/board.txt)
+                      --piazza <dir>        Folder for Piazza patterns, spaces, & plugins (default: %s or $ECCO_PIAZZA_DIR)
                   -s, --storage <dir>       Folder for sessions and context files (default: %s or $ECCO_STORAGE_DIR)
                       --plugins <dir>       Folder for drop-in .json tool plugins (default: %s or $ECCO_PLUGINS_DIR)
                   -f, --file <path>         Attach a file or directory to examine at startup (repeatable)
@@ -259,6 +315,7 @@ public record CliConfig(
                       --no-autostart        Do not auto-start a local Ollama server process
                   -h, --help                Show this help message
                 """.formatted(
+                DEFAULT_PIAZZA_DIR,
                 DEFAULT_STORAGE_DIR,
                 DEFAULT_PLUGINS_DIR,
                 String.join(", ", ModelClientFactory.supportedProviders()),

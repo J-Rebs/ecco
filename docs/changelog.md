@@ -4,6 +4,15 @@ A concise log of architectural changes and local-inference experiments as Ecco e
 
 ## 2026-12-05 — 100%-Local 3-Tier Context, Permissioned Tools, Automatic Think Relay, & Progress Visualizer
 
+### The Piazza (`./piazza/`), Unix Pipe Composition (`--ask` / `--pattern`), & Per-Plugin Routing
+- **Added `Piazza` (`com.ecco.piazza.Piazza`) — Plain-Text Town Square for Multi-Tool / Human / Script Collaboration**:
+  - `./piazza/patterns/*.md` (`summarize`, `review_code`, `extract_facts` — inspired by and attributed to Daniel Miessler's open-source [Fabric](https://github.com/danielmiessler/fabric)): reusable plain-Markdown lenses usable via Unix pipes (`git diff | ./ecco --pattern review_code`) or interactively (`/pattern <name> ...`).
+  - `./piazza/spaces/<name>/board.txt` (`/piazza join|post|save|leave` and `--space <name>`): Linux-friendly plain-text project worktables (`# Key: Value` header + timestamped blocks). Re-synced automatically before each chat turn so external scripts, cron jobs, or a second terminal appending to `board.txt` show up live inside Ecco.
+  - `-a` / `--ask` + piped `stdin` (`ChatCli.runOneShot`): routes status logs to `stderr` and writes clean plain text to `stdout` so Ecco composes cleanly inside standard Unix shell pipelines.
+- **Per-plugin `"keywords"` routing (`JsonCommandTool` + `ToolRouter`) & `search_files` stdlib grep**:
+  - Plugins in `./plugins/*.json` and `./piazza/plugins/*.json` now declare `"keywords"` and route individually on matching turns instead of pulling in all `SYSTEM` tools at once—keeping 3B schemas tiny even with dozens of plugins installed.
+  - Added pure-Java `SearchFilesTool` (`search_files`) to complete the read-only `WORKSPACE` stdlib (`index_project`, `list_files`, `search_files`, `read_file`).
+
 ### OSRM + Open-Meteo Route/Corridor Planner (`route_weather`) & Smarter Fetch/News Tools
 - **Eliminated 3B spatial/direction hallucinations with `RouteWeatherTool` (`route_weather`, `ToolCategory.NAVIGATION`)**:
   - Small local models store city/highway co-occurrences (`I-40` ↔ `Amarillo`, `I-80` ↔ `Reno/Sacramento`) rather than a 2D map, causing backwards directions (`I-40 E` to go west!) and dangerous winter passes (Donner Pass in January).

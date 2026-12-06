@@ -2,6 +2,7 @@
   "name": "git_recent_commits",
   "description": "Show the most recent git commits (short hash and title) in the current repository.",
   "scopeAndLimits": "Read-only one-line git commit history; does not inspect file diffs",
+  "keywords": ["git", "commit", "commits", "history", "changelog"],
   "enabled": false,
   "timeoutSeconds": 10,
   "maxOutputChars": 1200,

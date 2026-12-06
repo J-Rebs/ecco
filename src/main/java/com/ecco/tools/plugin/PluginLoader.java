@@ -14,9 +14,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -36,6 +38,13 @@ public final class PluginLoader {
             Path pluginsDir,
             ToolPluginContext context,
             ToolRegistry registry) {
+        return loadAll(pluginsDir == null ? List.of() : List.of(pluginsDir), context, registry);
+    }
+
+    public LoadReport loadAll(
+            List<Path> pluginDirs,
+            ToolPluginContext context,
+            ToolRegistry registry) {
         int count = 0;
         List<String> warnings = new ArrayList<>();
 
@@ -51,30 +60,40 @@ public final class PluginLoader {
             }
         }
 
-        // 2. Drop-in JSON command plugins (./plugins/*.json)
-        if (pluginsDir != null && Files.isDirectory(pluginsDir)) {
-            List<Path> jsonFiles;
-            try (Stream<Path> stream = Files.list(pluginsDir)) {
-                jsonFiles = stream
-                        .filter(Files::isRegularFile)
-                        .filter(p -> p.getFileName().toString().endsWith(".json"))
-                        .sorted(Comparator.comparing(p -> p.getFileName().toString()))
-                        .toList();
-            } catch (IOException e) {
-                warnings.add("Could not list plugins dir '" + pluginsDir + "': " + e.getMessage());
-                return new LoadReport(count, List.copyOf(warnings));
-            }
+        // 2. Drop-in JSON command plugins (./plugins/*.json and ./piazza/plugins/*.json)
+        Set<Path> seenDirs = new LinkedHashSet<>();
+        if (pluginDirs != null) {
+            for (Path rawDir : pluginDirs) {
+                if (rawDir == null) {
+                    continue;
+                }
+                Path dir = rawDir.toAbsolutePath().normalize();
+                if (!seenDirs.add(dir) || !Files.isDirectory(dir)) {
+                    continue;
+                }
+                List<Path> jsonFiles;
+                try (Stream<Path> stream = Files.list(dir)) {
+                    jsonFiles = stream
+                            .filter(Files::isRegularFile)
+                            .filter(p -> p.getFileName().toString().endsWith(".json"))
+                            .sorted(Comparator.comparing(p -> p.getFileName().toString()))
+                            .toList();
+                } catch (IOException e) {
+                    warnings.add("Could not list plugins dir '" + dir + "': " + e.getMessage());
+                    continue;
+                }
 
-            for (Path file : jsonFiles) {
-                try {
-                    JsonCommandTool tool = parseJsonPlugin(file, context.workspaceDir());
-                    registry.register(
-                            tool,
-                            tool.enabledByDefault(),
-                            "plugin:" + file.getFileName());
-                    count++;
-                } catch (IOException | RuntimeException e) {
-                    warnings.add("Skipped invalid plugin '" + file.getFileName() + "': " + e.getMessage());
+                for (Path file : jsonFiles) {
+                    try {
+                        JsonCommandTool tool = parseJsonPlugin(file, context.workspaceDir());
+                        registry.register(
+                                tool,
+                                tool.enabledByDefault(),
+                                "plugin:" + file.getFileName());
+                        count++;
+                    } catch (IOException | RuntimeException e) {
+                        warnings.add("Skipped invalid plugin '" + file.getFileName() + "': " + e.getMessage());
+                    }
                 }
             }
         }
@@ -115,6 +134,13 @@ public final class PluginLoader {
             }
         }
 
+        Set<String> keywords = new LinkedHashSet<>();
+        if (root.has("keywords") && root.get("keywords").isJsonArray()) {
+            for (JsonElement el : root.getAsJsonArray("keywords")) {
+                keywords.add(el.getAsString());
+            }
+        }
+
         return new JsonCommandTool(
                 name,
                 description,
@@ -123,6 +149,7 @@ public final class PluginLoader {
                 params,
                 required,
                 defaults,
+                keywords,
                 enabled,
                 workingDir,
                 timeoutSec,

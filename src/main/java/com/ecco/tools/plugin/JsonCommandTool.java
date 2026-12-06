@@ -10,9 +10,12 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -40,6 +43,7 @@ public final class JsonCommandTool implements Tool {
     private final Map<String, String> parameterDescriptions;
     private final List<String> requiredParameters;
     private final Map<String, String> defaultValues;
+    private final Set<String> triggerKeywords;
     private final boolean enabledByDefault;
     private final RunCommandTool runner;
 
@@ -51,6 +55,24 @@ public final class JsonCommandTool implements Tool {
             Map<String, String> parameterDescriptions,
             List<String> requiredParameters,
             Map<String, String> defaultValues,
+            boolean enabledByDefault,
+            Path workingDir,
+            int timeoutSeconds,
+            int maxOutputChars) {
+        this(name, description, scopeAndLimits, commandTemplate, parameterDescriptions,
+                requiredParameters, defaultValues, Set.of(), enabledByDefault,
+                workingDir, timeoutSeconds, maxOutputChars);
+    }
+
+    public JsonCommandTool(
+            String name,
+            String description,
+            String scopeAndLimits,
+            String commandTemplate,
+            Map<String, String> parameterDescriptions,
+            List<String> requiredParameters,
+            Map<String, String> defaultValues,
+            Set<String> explicitKeywords,
             boolean enabledByDefault,
             Path workingDir,
             int timeoutSeconds,
@@ -82,8 +104,31 @@ public final class JsonCommandTool implements Tool {
                 : Map.copyOf(new LinkedHashMap<>(parameterDescriptions));
         this.requiredParameters = requiredParameters == null ? List.of() : List.copyOf(requiredParameters);
         this.defaultValues = defaultValues == null ? Map.of() : Map.copyOf(defaultValues);
+        this.triggerKeywords = deriveKeywords(name, explicitKeywords);
         this.enabledByDefault = enabledByDefault;
         this.runner = new RunCommandTool(workingDir, Duration.ofSeconds(clampedTimeout), clampedChars);
+    }
+
+    @Override
+    public Set<String> triggerKeywords() {
+        return triggerKeywords;
+    }
+
+    private static Set<String> deriveKeywords(String toolName, Set<String> explicit) {
+        Set<String> set = new LinkedHashSet<>();
+        if (explicit != null) {
+            for (String kw : explicit) {
+                if (kw != null && !kw.isBlank()) {
+                    set.add(kw.trim().toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        for (String part : toolName.toLowerCase(Locale.ROOT).split("_")) {
+            if (part.length() >= 3) {
+                set.add(part);
+            }
+        }
+        return Set.copyOf(set);
     }
 
     public boolean enabledByDefault() {

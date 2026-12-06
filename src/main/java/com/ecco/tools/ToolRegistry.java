@@ -84,28 +84,55 @@ public final class ToolRegistry {
     }
 
     public List<ToolDefinition> definitions(boolean includeThinkRelay, String thinkModelName) {
-        return definitionsForCategories(
-                java.util.EnumSet.allOf(ToolCategory.class),
-                includeThinkRelay,
-                thinkModelName);
-    }
-
-    public List<ToolDefinition> definitionsForCategories(
-            java.util.Set<ToolCategory> allowedCategories,
-            boolean includeThinkRelay,
-            String thinkModelName) {
         List<ToolDefinition> defs = new ArrayList<>();
-        if (allowedCategories != null && !allowedCategories.isEmpty()) {
-            for (RegisteredTool entry : entries.values()) {
-                if (entry.enabled() && allowedCategories.contains(entry.tool().category())) {
-                    defs.add(entry.tool().definition());
-                }
+        for (RegisteredTool entry : entries.values()) {
+            if (entry.enabled()) {
+                defs.add(entry.tool().definition());
             }
         }
         if (includeThinkRelay && thinkModelName != null && !thinkModelName.isBlank()) {
             defs.add(escalateToThinkerDefinition(thinkModelName));
         }
         return List.copyOf(defs);
+    }
+
+    public List<ToolDefinition> definitionsForRoute(
+            ToolRouter.RouteDecision decision,
+            String thinkModelName) {
+        if (decision == null) {
+            return List.of();
+        }
+        List<ToolDefinition> defs = new ArrayList<>();
+        java.util.Set<ToolCategory> cats = decision.categories();
+        java.util.Set<String> pluginNames = decision.matchedPluginNames();
+        for (RegisteredTool entry : entries.values()) {
+            if (!entry.enabled()) {
+                continue;
+            }
+            if (entry.isPlugin()) {
+                if (pluginNames.contains(entry.tool().name())) {
+                    defs.add(entry.tool().definition());
+                }
+            } else if (cats.contains(entry.tool().category())) {
+                defs.add(entry.tool().definition());
+            }
+        }
+        if (decision.includeThinkRelay() && thinkModelName != null && !thinkModelName.isBlank()) {
+            defs.add(escalateToThinkerDefinition(thinkModelName));
+        }
+        return List.copyOf(defs);
+    }
+
+    public List<ToolDefinition> definitionsForCategories(
+            java.util.Set<ToolCategory> allowedCategories,
+            boolean includeThinkRelay,
+            String thinkModelName) {
+        return definitionsForRoute(
+                new ToolRouter.RouteDecision(
+                        allowedCategories == null ? java.util.Set.of() : allowedCategories,
+                        java.util.Set.of(),
+                        includeThinkRelay),
+                thinkModelName);
     }
 
     public static ToolDefinition escalateToThinkerDefinition(String thinkModelName) {

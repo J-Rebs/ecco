@@ -25,14 +25,22 @@ public final class ToolRouter {
         SMART, ALL, OFF
     }
 
-    public record RouteDecision(Set<ToolCategory> categories, boolean includeThinkRelay) {
+    public record RouteDecision(
+            Set<ToolCategory> categories,
+            Set<String> matchedPluginNames,
+            boolean includeThinkRelay) {
+
+        public RouteDecision(Set<ToolCategory> categories, boolean includeThinkRelay) {
+            this(categories, Set.of(), includeThinkRelay);
+        }
+
         public boolean isEmpty() {
-            return categories.isEmpty() && !includeThinkRelay;
+            return categories.isEmpty() && matchedPluginNames.isEmpty() && !includeThinkRelay;
         }
     }
 
     private static final Pattern FILE_PATH_HINT = Pattern.compile(
-            "(?i)(?:^|\\s)(?:\\./|~/|/users/|src/|docs/|plugins/|pom\\.xml|readme\\.md"
+            "(?i)(?:^|\\s)(?:\\./|~/|/users/|src/|docs/|plugins/|piazza/|pom\\.xml|readme\\.md"
                     + "|[a-z0-9_-]+\\.(?:java|py|js|ts|go|rs|md|json|yaml|yml|xml|txt|sh))(?:\\s|$|[?:,.)])");
 
     private static final Pattern URL_HINT = Pattern.compile("(?i)https?://\\S+|\\bwww\\.\\S+");
@@ -41,7 +49,7 @@ public final class ToolRouter {
             "file", "files", "folder", "folders", "directory", "directories", "dir",
             "repo", "repository", "project", "codebase", "code", "class", "classes",
             "interface", "record", "method", "methods", "package", "packages", "index",
-            "pom", "source", "sources", "inspect");
+            "pom", "source", "sources", "inspect", "grep", "find", "symbol");
 
     private static final Set<String> NAVIGATION_WORDS = Set.of(
             "route", "routes", "routing", "highway", "highways", "interstate", "freeway",
@@ -80,10 +88,18 @@ public final class ToolRouter {
             boolean canUseThinkRelay,
             List<ToolRegistry.RegisteredTool> registeredEntries) {
         if (mode == Mode.OFF) {
-            return new RouteDecision(Set.of(), false);
+            return new RouteDecision(Set.of(), Set.of(), false);
         }
         if (mode == Mode.ALL) {
-            return new RouteDecision(EnumSet.allOf(ToolCategory.class), canUseThinkRelay);
+            Set<String> allPlugins = new HashSet<>();
+            if (registeredEntries != null) {
+                for (ToolRegistry.RegisteredTool e : registeredEntries) {
+                    if (e.enabled() && e.isPlugin()) {
+                        allPlugins.add(e.tool().name());
+                    }
+                }
+            }
+            return new RouteDecision(EnumSet.allOf(ToolCategory.class), Set.copyOf(allPlugins), canUseThinkRelay);
         }
 
         String text = userInput == null ? "" : userInput;
@@ -102,31 +118,39 @@ public final class ToolRouter {
         if (URL_HINT.matcher(text).find() || intersects(words, WEB_WORDS)) {
             selected.add(ToolCategory.WEB);
         }
-        if (intersects(words, SYSTEM_WORDS) || matchesCustomPluginKeyword(words, registeredEntries)) {
+        if (intersects(words, SYSTEM_WORDS)) {
             selected.add(ToolCategory.SYSTEM);
         }
 
+        Set<String> matchedPlugins = matchPluginNames(words, registeredEntries);
         boolean deepThink = canUseThinkRelay && intersects(words, DEEP_THINK_WORDS);
-        return new RouteDecision(Set.copyOf(selected), deepThink);
+        return new RouteDecision(Set.copyOf(selected), matchedPlugins, deepThink);
     }
 
-    private static boolean matchesCustomPluginKeyword(
+    private static Set<String> matchPluginNames(
             Set<String> queryWords,
             List<ToolRegistry.RegisteredTool> entries) {
-        if (entries == null) {
-            return false;
+        if (entries == null || entries.isEmpty()) {
+            return Set.of();
         }
+        Set<String> matched = new HashSet<>();
         for (ToolRegistry.RegisteredTool entry : entries) {
             if (!entry.enabled() || !entry.isPlugin()) {
                 continue;
             }
+            Set<String> kws = entry.tool().triggerKeywords();
+            if (!kws.isEmpty() && intersects(queryWords, kws)) {
+                matched.add(entry.tool().name());
+                continue;
+            }
             for (String part : entry.tool().name().toLowerCase().split("_")) {
                 if (part.length() >= 3 && queryWords.contains(part)) {
-                    return true;
+                    matched.add(entry.tool().name());
+                    break;
                 }
             }
         }
-        return false;
+        return Set.copyOf(matched);
     }
 
     private static Set<String> tokenizeWords(String text) {

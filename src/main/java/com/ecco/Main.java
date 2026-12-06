@@ -22,6 +22,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * Entry point for the Ecco command-line chatbot.
@@ -78,15 +79,18 @@ public final class Main {
             FileInspector fileInspector = new FileInspector();
             ToolRegistry toolRegistry = ChatCli.defaultToolRegistry(fileInspector, contextStore);
             LoadReport pluginReport = new PluginLoader().loadAll(
-                    config.pluginsDir(),
+                    List.of(config.pluginsDir(), config.piazzaDir().resolve("plugins")),
                     new ToolPluginContext(
                             Path.of("").toAbsolutePath().normalize(),
                             storageDir,
                             fileInspector,
                             contextStore),
                     toolRegistry);
+            PrintWriter statusOut = config.isOneShot()
+                    ? new PrintWriter(System.err, true, StandardCharsets.UTF_8)
+                    : out;
             for (String warning : pluginReport.warnings()) {
-                out.println("[plugin warn] " + warning);
+                statusOut.println("[plugin warn] " + warning);
             }
             ChatCli cli = new ChatCli(
                     config,
@@ -95,7 +99,7 @@ public final class Main {
                     contextStore,
                     fileInspector,
                     toolRegistry,
-                    ProgressVisualizer.auto(out),
+                    ProgressVisualizer.auto(statusOut),
                     ReplyRenderer.auto(),
                     localRuntime,
                     in,
@@ -116,7 +120,16 @@ public final class Main {
                     System.exit(130);
                 }
             });
-            cli.run();
+            if (config.isOneShot()) {
+                boolean stdinPiped = System.console() == null;
+                String pipedStdin = stdinPiped ? readAllRemaining(in) : "";
+                int code = cli.runOneShot(pipedStdin, stdinPiped, statusOut);
+                if (code != 0) {
+                    System.exit(code);
+                }
+            } else {
+                cli.run();
+            }
         } catch (IOException e) {
             System.err.println("Fatal I/O error: " + e.getMessage());
             if (localRuntime != null) {
@@ -150,5 +163,15 @@ public final class Main {
         } catch (ReflectiveOperationException | SecurityException ignored) {
             // Standard JVM Ctrl+C exit behavior remains intact.
         }
+    }
+
+    private static String readAllRemaining(BufferedReader reader) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        char[] buf = new char[4096];
+        int n;
+        while ((n = reader.read(buf)) != -1) {
+            sb.append(buf, 0, n);
+        }
+        return sb.toString();
     }
 }
