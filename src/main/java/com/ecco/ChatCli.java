@@ -27,12 +27,17 @@ import com.ecco.tools.RouteWeatherTool;
 import com.ecco.tools.RunCommandTool;
 import com.ecco.tools.SearchFilesTool;
 import com.ecco.tools.Tool;
+import com.ecco.tools.ToolComposer;
 import com.ecco.tools.ToolRegistry;
 import com.ecco.tools.ToolRegistry.RegisteredTool;
 import com.ecco.tools.ToolRouter;
 import com.ecco.tools.ToolRouter.RouteDecision;
 import com.ecco.tools.WeatherClimateTool;
 import com.ecco.tools.WebSearchTool;
+import com.ecco.tools.forge.ToolForge;
+import com.ecco.tools.forge.ToolForge.DraftResult;
+import com.ecco.tools.forge.ToolGrader;
+import com.ecco.tools.forge.ToolGrader.GradeReport;
 import com.ecco.tools.plugin.PluginLoader;
 import com.ecco.tools.plugin.PluginLoader.LoadReport;
 import com.ecco.tools.plugin.ToolPlugin.ToolPluginContext;
@@ -517,6 +522,7 @@ public class ChatCli {
             List<ToolDefinition> toolDefs = toolRegistry.definitionsForRoute(
                     routeDecision,
                     thinkModel);
+            ToolComposer composer = new ToolComposer(MAX_TOOL_STEPS);
 
             String finalReply = "";
             for (int step = 0; step <= MAX_TOOL_STEPS; step++) {
@@ -589,11 +595,20 @@ public class ChatCli {
                         break;
                     }
 
-                    // Handle permissioned local tools (file reads, web search, weather, shell commands).
+                    // Handle permissioned local tools (chaining step-by-step via ToolComposer).
                     turnMessages.add(ChatMessage.assistantToolCalls(result.content(), result.toolCalls()));
                     for (ToolCall call : result.toolCalls()) {
+                        if (composer.isDuplicateAndRecord(call)) {
+                            out.println("[composer] Skipped duplicate call to " + call.name());
+                            out.flush();
+                            turnMessages.add(ChatMessage.toolResult(composer.duplicateNotice(call)));
+                            continue;
+                        }
                         String toolOutput = runPermissionedTool(call);
-                        turnMessages.add(ChatMessage.toolResult(toolOutput));
+                        routeDecision = composer.expandRouteFromOutput(routeDecision, toolOutput, toolMode);
+                        toolDefs = toolRegistry.definitionsForRoute(routeDecision, thinkModel);
+                        turnMessages.add(ChatMessage.toolResult(
+                                composer.formatToolResultWithChainHint(call, toolOutput)));
                     }
                     continue;
                 }
@@ -974,6 +989,7 @@ public class ChatCli {
             case "/index" -> handleIndexCommand(argument);
             case "/tools" -> handleToolsCommand(argument);
             case "/plugins" -> handlePluginsCommand(argument);
+            case "/forge" -> handleForgeCommand(argument);
             case "/stream" -> handleStreamCommand(argument);
             case "/file", "/read" -> handleFileCommand(argument);
             case "/files" -> listAttachedFiles();
@@ -1281,6 +1297,118 @@ public class ChatCli {
             printActiveToolBudgetNotice();
         } else {
             out.println("Unknown tool/plugin: " + name + " (run `/tools` to list all registered tools)");
+        }
+    }
+
+    private void handleForgeCommand(String goal) throws IOException {
+        if (goal.isEmpty()) {
+            out.println("""
+                    Usage: /forge <what the new small tool should do>
+                    Example:
+                      /forge Count lines, words, and characters in a local UTF-8 text file
+                    How it works:
+                      1. Drafts a small, finite single-file Java 21 `Tool` (<= 180 lines, read-only/compute).
+                      2. Runs Gate 1 (static safety & line-count audit) + Gate 2 (`javac` compile & contract check).
+                      3. Shows you the source code & asks `[y/N]` before running Gate 3 (smoke test) + Gate 4 (scorecard).
+                      4. Only saves & enables passing tools (`>= 7/10`) in `./plugins/forged/` if you approve.""");
+            return;
+        }
+
+        String authorModel = currentModel;
+        boolean swapThinker = canUseThinkRelay() && modelClient.isModelAvailable(thinkModel);
+        if (swapThinker) {
+            out.println("[forge 1/4] Using deeper local model `" + thinkModel + "` to author Java tool (unloading "
+                    + ProgressVisualizer.shortModelName(currentModel) + " temporarily)...");
+            out.flush();
+            unloadModelQuietly(currentModel);
+            authorModel = thinkModel;
+        } else {
+            out.println("[forge 1/4] Drafting single-file Java tool with `"
+                    + ProgressVisualizer.shortModelName(authorModel) + "`...");
+            out.flush();
+        }
+
+        ToolGrader grader = new ToolGrader();
+        ToolForge forge = new ToolForge(modelClient, grader);
+        CancellationToken cancellation = new CancellationToken();
+        activeRequest.set(cancellation);
+
+        DraftResult draft;
+        try {
+            try (PhaseHandle ignored = visualizer.startTurn("forge", authorModel, 450, 0, 900)) {
+                draft = forge.draftAndVerifyStatic(authorModel, goal, cancellation);
+            }
+            if (cancellation.isCancelled()) {
+                out.println("\n[interrupted]");
+                return;
+            }
+            if (!draft.compiledCleanly() || draft.staticCheck() == null || !draft.staticCheck().passed()) {
+                out.println("\n[forge] Draft failed static safety / `javac` checks after "
+                        + draft.attemptsUsed() + " attempt(s):");
+                if (draft.staticCheck() != null) {
+                    for (String issue : draft.staticCheck().issues()) {
+                        out.println("  - " + issue);
+                    }
+                }
+                if (!draft.javaSource().isBlank()) {
+                    out.print(replyRenderer.renderReply("drafted source (not loaded)",
+                            "```java\n" + draft.javaSource() + "\n```", "failed static gates"));
+                }
+                return;
+            }
+
+            String className = draft.staticCheck().compileResult().simpleClassName();
+            String toolName = draft.staticCheck().compileResult().tool().name();
+            out.print(replyRenderer.renderReply(
+                    "forge draft · " + className + ".java (" + draft.staticCheck().nonBlankLines() + " lines)",
+                    "```java\n" + draft.javaSource() + "\n```",
+                    "Gates 1-2 passed (`javac` clean, attempt " + draft.attemptsUsed() + ")"));
+
+            out.println("\n[forge 2/4] Proposed smoke-test arguments for `" + toolName + "`: " + draft.testArgs());
+            out.print("Run sandboxed smoke test & grade output? [y/N] > ");
+            out.flush();
+            String approveTest = in.readLine();
+            if (approveTest == null || !(approveTest.trim().equalsIgnoreCase("y") || approveTest.trim().equalsIgnoreCase("yes"))) {
+                out.println("[forge] Skipped execution grading — tool discarded.");
+                return;
+            }
+
+            out.println("[forge 3/4] Running smoke test & 4-gate rubric...");
+            out.flush();
+            final String judgeModel = authorModel;
+            GradeReport report = grader.gradeExecution(
+                    goal,
+                    draft.staticCheck(),
+                    draft.testArgs(),
+                    (g, args, smokeOut) -> forge.llmOutputRubric(judgeModel, g, args, smokeOut, cancellation));
+
+            if (!report.smokeOutput().isBlank()) {
+                out.println("\n--- Captured Smoke-Test Output ---\n" + report.smokeOutput() + "\n----------------------------------");
+            }
+            out.println("\n" + report.formatScorecard());
+
+            if (!report.passed()) {
+                out.println("[forge] Tool did not meet passing threshold (" + ToolGrader.PASSING_SCORE + "/10) — discarded.");
+                return;
+            }
+
+            out.print("\n[forge 4/4] Save `" + className + ".java` to `" + config.pluginsDir().resolve("forged")
+                    + "` and enable `" + toolName + "` now? [y/N] > ");
+            out.flush();
+            String approveSave = in.readLine();
+            if (approveSave != null && (approveSave.trim().equalsIgnoreCase("y") || approveSave.trim().equalsIgnoreCase("yes"))) {
+                Path saved = forge.saveForgedTool(config.pluginsDir(), className, draft.javaSource());
+                toolRegistry.register(draft.staticCheck().compileResult().tool(), true,
+                        "java-plugin:forged/" + saved.getFileName());
+                out.println("Saved & enabled Java tool `" + toolName + "` (" + saved + ").");
+            } else {
+                out.println("[forge] Discarded — nothing written to disk.");
+            }
+        } finally {
+            activeRequest.compareAndSet(cancellation, null);
+            if (swapThinker) {
+                unloadModelQuietly(thinkModel);
+            }
         }
     }
 
@@ -1699,7 +1827,8 @@ public class ChatCli {
                   /compact                   Compress conversation into scrolling summary to reclaim context
                   /recall <keywords>         Search past sessions & context files via local BM25
                   /tools [smart|all|off]     Show tools, scope limits, & set intent routing mode
-                  /plugins [reload|...]      List, hot-reload, or enable/disable ./plugins/*.json tools
+                  /plugins [reload|...]      List, hot-reload, or enable/disable ./plugins/* (.json & .java)
+                  /forge <goal>              Draft, `javac`-compile, smoke-test, & grade a new finite Java tool
                   /stream [on|off]           Toggle formatted block replies (default) vs raw token streaming
                   /file <path> [a-b] [q]     Inspect a file/dir (optional line range & question; alias: /read)
                   /files                     List files currently attached to context

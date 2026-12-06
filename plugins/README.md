@@ -1,6 +1,13 @@
-# Ecco Local Plugins (`./plugins/*.json`)
+# Ecco Local Plugins (`./plugins/**/*.java` & `./plugins/**/*.json`)
 
-Ecco supports zero-compile drop-in tool plugins so you can extend what your **100%-local** model can inspect or automate—without editing or recompiling Ecco's Java source.
+Ecco supports two lightweight plugin formats—organized either directly in `./plugins/` or inside bundle subfolders (`./plugins/<bundle>/`) and hot-reloaded live via `/plugins reload`:
+
+1. **Single-File Java 21 Tools (`*.java` — compiled in ~150 ms via JDK `javac`, or generated & graded live via `/forge <goal>`):**
+   - Small, finite (`<= 180` non-blank lines), type-checked by `javac`, and wrapped in `SafeToolGuard` (which enforces `[y/N]` user approval and output caps in compiled host Java).
+   - Reference example: [CsvSummaryTool.java](CsvSummaryTool.java) (`csv_summary` — computes deterministic row counts and numeric column `sum/mean/min/max` on local `.csv`/`.tsv` files).
+   - Add `@ecco.enabled false` in a comment if you want a `.java` plugin to start disabled until `/plugins enable <name>`.
+2. **Declarative Shell Manifests (`*.json`):**
+   - Zero-Java wrappers around standard CLI tools (`git`, `sqlite3`, `jq`, etc.) with POSIX single-quote parameter escaping.
 
 ## Why Plugins Matter for Small Local Models ("Build-Time Frontier × Run-Time Local")
 

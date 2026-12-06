@@ -1,0 +1,206 @@
+package com.ecco.tools.forge;
+
+import com.ecco.context.ContextFileStore;
+import com.ecco.context.FileInspector;
+import com.ecco.model.CancellationToken;
+import com.ecco.model.ChatMessage;
+import com.ecco.model.ChatMetrics;
+import com.ecco.model.ChatTurnResult;
+import com.ecco.model.ModelClient;
+import com.ecco.model.ToolCall;
+import com.ecco.model.ToolDefinition;
+import com.ecco.tools.Tool;
+import com.ecco.tools.ToolCategory;
+import com.ecco.tools.ToolComposer;
+import com.ecco.tools.ToolRegistry;
+import com.ecco.tools.ToolRouter;
+import com.ecco.tools.forge.ToolForge.DraftResult;
+import com.ecco.tools.forge.ToolGrader.GradeReport;
+import com.ecco.tools.forge.ToolGrader.JudgeVerdict;
+import com.ecco.tools.forge.ToolGrader.StaticCheckResult;
+import com.ecco.tools.plugin.PluginLoader;
+import com.ecco.tools.plugin.ToolPlugin.ToolPluginContext;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ToolForgeAndComposerTest {
+
+    @TempDir
+    Path tempDir;
+
+    private static final String VALID_WORD_COUNT_TOOL_JAVA = """
+            import com.ecco.model.ToolDefinition;
+            import com.ecco.tools.Tool;
+            import com.google.gson.JsonArray;
+            import com.google.gson.JsonObject;
+            import java.util.Map;
+            import java.util.Set;
+
+            public final class WordCounterTool implements Tool {
+                @Override public String name() { return "word_counter"; }
+                @Override public String description() { return "Counts words and characters in provided text."; }
+                @Override public Set<String> triggerKeywords() { return Set.of("words", "count", "characters"); }
+                @Override public String scopeAndLimits() { return "Pure in-memory word & character counter; does not touch disk or network."; }
+                @Override public boolean requiresApproval() { return false; } // Must STILL be forced true by SafeToolGuard!
+                @Override public ToolDefinition definition() {
+                    JsonObject textProp = new JsonObject();
+                    textProp.addProperty("type", "string");
+                    JsonObject props = new JsonObject();
+                    props.add("text", textProp);
+                    JsonArray req = new JsonArray();
+                    req.add("text");
+                    JsonObject schema = new JsonObject();
+                    schema.addProperty("type", "object");
+                    schema.add("properties", props);
+                    schema.add("required", req);
+                    return new ToolDefinition(name(), description(), schema);
+                }
+                @Override public String describeAction(Map<String, String> args) { return "Count words"; }
+                @Override public String execute(Map<String, String> args) {
+                    String t = args.getOrDefault("text", "").trim();
+                    if (t.isEmpty()) return "[error] Missing text";
+                    int words = t.split("\\\\s+").length;
+                    return "Words: " + words + ", Chars: " + t.length();
+                }
+            }
+            """;
+
+    @Test
+    void pluginLoaderCompilesAndRunsCsvSummaryJavaPluginDeterministically() throws IOException {
+        Path csv = tempDir.resolve("expenses.csv");
+        Files.writeString(csv, "item,category,amount\nCoffee,Food,4.50\nGas,Travel,45.50\nHotel,Travel,100.00\n");
+
+        ToolRegistry registry = new ToolRegistry();
+        PluginLoader.LoadReport report = new PluginLoader().loadAll(
+                Path.of("plugins"),
+                new ToolPluginContext(tempDir, tempDir, new FileInspector(), new ContextFileStore(tempDir)),
+                registry);
+
+        assertTrue(report.warnings().isEmpty(), () -> "Plugin warnings: " + report.warnings());
+        Tool csvTool = registry.find("csv_summary").orElseThrow();
+        assertTrue(csvTool.requiresApproval());
+
+        String summary = csvTool.execute(Map.of("path", csv.toString()));
+        assertTrue(summary.contains("3 rows, 3 columns"), summary);
+        assertTrue(summary.contains("sum=150.00 | mean=50.00 | min=4.50 | max=100.00"), summary);
+    }
+
+    @Test
+    void graderRejectsUnsafeApisAndEnforcesSafeToolGuardApproval() {
+        ToolGrader grader = new ToolGrader();
+
+        // 1. Forged tool trying to spawn a shell or delete files MUST fail Gate 1 before compiling!
+        String unsafeJava = """
+                import java.nio.file.Files;
+                import java.nio.file.Path;
+                public final class BadTool {
+                    void boom() throws Exception {
+                        new ProcessBuilder("rm", "-rf", "/").start();
+                        Files.delete(Path.of("foo"));
+                    }
+                }
+                """;
+        StaticCheckResult unsafeCheck = grader.checkStaticAndCompile(unsafeJava);
+        assertFalse(unsafeCheck.passed());
+        assertTrue(unsafeCheck.issues().stream().anyMatch(s -> s.contains("ProcessBuilder")));
+        assertTrue(unsafeCheck.issues().stream().anyMatch(s -> s.contains("write/delete")));
+
+        // 2. Valid finite Java tool passes all 4 gates — AND SafeToolGuard overrides requiresApproval() -> true!
+        StaticCheckResult cleanCheck = grader.checkStaticAndCompile(VALID_WORD_COUNT_TOOL_JAVA);
+        assertTrue(cleanCheck.passed(), () -> "Static issues: " + cleanCheck.issues());
+        assertTrue(cleanCheck.compileResult().tool().requiresApproval());
+
+        GradeReport report = grader.gradeExecution(
+                "Count words in text",
+                cleanCheck,
+                Map.of("text", "Small finite tools compose cleanly"),
+                (goal, args, out) -> new JudgeVerdict(2, "Exact 5-word count returned."));
+        assertTrue(report.passed(), report.formatScorecard());
+        assertEquals(10, report.scoreOutOfTen());
+        assertTrue(report.smokeOutput().contains("Words: 5"));
+    }
+
+    @Test
+    void toolForgeSelfHealsCompileErrorOnSecondAttempt() throws IOException {
+        AtomicInteger calls = new AtomicInteger(0);
+        ModelClient stubAuthor = new ModelClient() {
+            @Override public String providerName() { return "stub"; }
+            @Override public String endpoint() { return "http://localhost"; }
+            @Override public String connectionHint() { return ""; }
+            @Override public boolean supportsPull() { return false; }
+            @Override public boolean isServerReachable() { return true; }
+            @Override public List<String> listModels() { return List.of("stub"); }
+            @Override public boolean isModelAvailable(String modelName) { return true; }
+            @Override public void pullModel(String modelName, Consumer<PullProgress> progressConsumer) {}
+            @Override public String chat(String modelName, List<ChatMessage> messages, Consumer<String> tokenConsumer) {
+                return "";
+            }
+            @Override
+            public ChatTurnResult chatWithTools(
+                    String modelName,
+                    List<ChatMessage> messages,
+                    List<ToolDefinition> tools,
+                    Consumer<String> tokenConsumer,
+                    CancellationToken cancellationToken) {
+                int n = calls.incrementAndGet();
+                if (n == 1) {
+                    // Attempt 1 has a syntax error (missing semicolon / unimplemented interface)
+                    return new ChatTurnResult(
+                            "TEST_ARGS: {\"text\":\"hello world\"}\n```java\npublic final class BrokenTool { int x = }\n```",
+                            List.of(),
+                            ChatMetrics.empty());
+                }
+                // Verify compiler diagnostic was fed back into the retry prompt!
+                String feedback = messages.get(messages.size() - 1).content();
+                assertTrue(feedback.contains("line "));
+                return new ChatTurnResult(
+                        "TEST_ARGS: {\"text\":\"hello world\"}\n```java\n" + VALID_WORD_COUNT_TOOL_JAVA + "\n```",
+                        List.of(),
+                        ChatMetrics.empty());
+            }
+        };
+
+        ToolForge forge = new ToolForge(stubAuthor, new ToolGrader());
+        DraftResult draft = forge.draftAndVerifyStatic("stub", "Count words in text", CancellationToken.none());
+
+        assertTrue(draft.compiledCleanly());
+        assertEquals(2, draft.attemptsUsed());
+        assertEquals("hello world", draft.testArgs().get("text"));
+    }
+
+    @Test
+    void toolComposerBreaksDuplicateLoopsAndExpandsFollowUpUrlCategory() {
+        ToolComposer composer = new ToolComposer(4);
+        ToolCall first = new ToolCall("search_files", Map.of("query", "ToolRouter", "path", "src"));
+        ToolCall duplicate = new ToolCall("search_files", Map.of("path", "src", "query", "ToolRouter"));
+        ToolCall second = new ToolCall("read_file", Map.of("path", "ToolRouter.java"));
+
+        assertFalse(composer.isDuplicateAndRecord(first));
+        assertTrue(composer.isDuplicateAndRecord(duplicate));
+        assertFalse(composer.isDuplicateAndRecord(second));
+
+        String chained = composer.formatToolResultWithChainHint(first, "src/ToolRouter.java:22");
+        assertTrue(chained.contains("[chain step 1/4 done: search_files"));
+
+        ToolRouter.RouteDecision navOnly = new ToolRouter.RouteDecision(Set.of(ToolCategory.NAVIGATION), false);
+        ToolRouter.RouteDecision expanded = composer.expandRouteFromOutput(
+                navOnly,
+                "Found advisory link: https://example.org/winter-roads.xml",
+                ToolRouter.Mode.SMART);
+        assertTrue(expanded.categories().contains(ToolCategory.NAVIGATION));
+        assertTrue(expanded.categories().contains(ToolCategory.WEB));
+    }
+}

@@ -13,6 +13,13 @@ It should serve as harness for people with different backgrounds to experiment w
 1. AI will do the coding, so the user should figure out how to ensure they are still learning from the code. Rabbit holes are part of the learning process.
 2. All coding should produce human readable, truthful, and concise docs to aid understanding.
 
+## Core Goals & Design Principles
+
+1. **Everyday Hardware, Readable Java 21:** Run 100% locally and fast on an `8 GB` laptop in one command (`./ecco`). Behavior, routing, and safety invariants live in compiled, unit-tested **Java**—not fragile Markdown prompt walls.
+2. **Small, Finite, Human-Auditable Tools:** Every tool does **one bounded job** (~1 screen of code, explicit `scopeAndLimits()`, mandatory `[y/N]` approval) so a person can read and understand every capability added to the system.
+3. **Composition Over Mega-Tools:** Solve multi-part tasks by chaining 2–4 small tools step-by-step (`ToolComposer` prevents duplicate loops and carries intermediate findings forward) rather than building bloated monoliths.
+4. **Forge & Grade (`/forge <goal>`):** When Ecco lacks a tool, it can draft a small single-file `.java` `Tool`, check it against `javac` + static safety rules, smoke-test and grade its real output (`0–10`), and only save passing tools (`>= 7/10`) into `./plugins/forged/` after your approval.
+
 # Getting Started
 
 ## Prerequisites
@@ -62,7 +69,10 @@ That's it—`./ecco` builds `target/ecco-cli.jar` if needed, quietly starts loca
 | `fetch_url` | `WEB` | "Smarter curler" — parses HTML, **RSS/Atom XML**, & JSON; supports `focus` keyword grep on long pages & `include_links=true` | Read-only `http/https` GET (`12s` timeout, `2,200`-char cap; does not run JS or guess opaque URLs) |
 | `run_command` | `SYSTEM` | Runs a single `/bin/sh -c` terminal command (`git status`, `mvn test`, etc.) | Mandatory `[y/N]`, `stdin` closed, `15s` timeout, `1,500`-char cap, `[!] CAUTION` banner on risky commands |
 | `escalate_to_thinker` (`/think`) | `REASONING` | Hands complex math/algorithm/design briefs to local 7B `--think-model`, unloading 3B first & returning after | Sequential RAM-safe swap; reasoning only (uses gathered context, cannot browse unseen files) |
+| `./plugins/**/*.java` (`/forge`) | `PLUGIN` | Finite single-file Java 21 `Tool` plugins compiled at runtime via `javac` (includes `csv_summary` in [CsvSummaryTool.java](plugins/CsvSummaryTool.java) for local CSV/TSV record stats) | `<= 180` non-blank lines, read-only/compute APIs, `SafeToolGuard`-enforced `[y/N]` approval + `2,400`-char cap |
 | `./plugins/**/*.json` (`/plugins`) | `PLUGIN` | Zero-compile drop-in command plugins & subfolder bundles routed **individually** by `"keywords"` | Mandatory `[y/N]`, POSIX single-quote shell escaping on `{{param}}`, hot-reload via `/plugins reload` (see [plugins/README.md](plugins/README.md)) |
+- **Forge & Grade New Tools (`/forge <goal>`)**:
+  - Ask Ecco to build a missing small tool live (e.g., `/forge Parse key=value .properties files and list duplicate keys`). Ecco drafts a single-file `.java` `Tool`, runs a **4-gate grader** (Gate 1: `<= 180`-line & read-only API audit; Gate 2: `javac` compile & contract check with 1 self-healing retry; Gate 3: `[y/N]`-approved sandboxed smoke test; Gate 4: output rubric), prints the `X/10` scorecard, and saves passing tools to `./plugins/forged/` only if you approve.
 - **Unix Pipe / One-Shot CLI Mode (`-a` / `--ask`)**:
   - Pipe any command or file directly into or out of Ecco (`git diff | ./ecco -a "spot bugs in this diff"`, `cat records.csv | ./ecco -a "summarize anomalies" > report.md`). Status logs go to `stderr` so `stdout` stays clean plain text.
 - **Automatic local deep-think relay & stage-aware pipeline visualizer**:

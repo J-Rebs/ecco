@@ -2,7 +2,21 @@
 
 A concise log of architectural changes and local-inference experiments as Ecco evolves.
 
-## 2026-12-06 — Grug Simplification: Trimming Premature Abstraction, Keeping Sharp Tools & Unix Pipes
+## 2026-12-06 — Finite Java Tool Forge (`/forge`), 4-Gate Grader, Multi-Tool Composition, & Grug Trim
+
+### Single-File Java Tool Forge (`/forge`), 4-Gate Grader, & `ToolComposer`
+- **Defined Ecco's 4 Core Goals (`README.md`)**: Everyday hardware + readable Java 21, small finite auditable tools ("one-screen rule"), multi-tool composition over monoliths, and guarded self-extension (`Forge & Grade`).
+- **Built runtime single-file `.java` plugin compilation & `/forge <goal>` (`com.ecco.tools.forge`)**:
+  - `JavaSourceToolCompiler` compiles standalone `.java` `Tool` files at startup or `/plugins reload` in ~150 ms via JDK 21's `javax.tools.JavaCompiler` (zero Maven rebuild) and wraps every loaded tool in `SafeToolGuard` (hard-enforcing `requiresApproval() == true` and `2,400`-char output caps).
+  - `ToolGrader` grades candidate tools across **4 objective gates** (`0–10` scorecard, `>= 7/10` to pass): Gate 1 (`<= 180` non-blank lines + read-only/no-shell static audit), Gate 2 (`javac` compilation + `Tool` contract check, with 1 self-healing diagnostic retry in `ToolForge`), Gate 3 (`[y/N]`-approved `10s` sandboxed smoke test), and Gate 4 (captured-output relevance rubric).
+  - Shipped `plugins/CsvSummaryTool.java` (`csv_summary`) as both a deterministic local CSV/TSV record stats tool (`sum`, `mean`, `min`, `max`) and the reference 1-screen Java plugin.
+- **Built `ToolComposer` (`com.ecco.tools.ToolComposer`)**:
+  - Adds a duplicate `(tool, args)` circuit breaker, a concise step-ledger breadcrumb (`[chain step K/4 done: ...]`), and dynamic URL-to-`WEB` follow-up routing so 3B models compose small finite tools cleanly.
+- **`[Blog Topic]` Code > Prompts: Why Small Local Models Belong in Compiled Java, Not Markdown**:
+  - *Observation:* Modern AI frameworks push logic, constraints, and workflows into sprawling `.md` prompt files. On a 200B cloud model, `.md` wishes work most of the time; on a **3B local model**, prose rules silently degrade under context pressure and burn prompt tokens on every single turn.
+  - *Why Java Wins Locally:* Expressing routing (`ToolRouter`), chaining (`ToolComposer`), safety (`SafeToolGuard`), and even newly forged tools in **compiled Java 21** gives `0 ms` token-free execution, IDE `Cmd+Click` legibility, JUnit verification, and **`javac` itself as Gate 1** before LLM-written code can ever run.
+
+### Grug Simplification: Trimming Premature Abstraction, Keeping Sharp Tools & Unix Pipes
 
 - **Removed `Piazza` (`./piazza/`, `/piazza`, `/pattern`, `--space`) and kept pure `ecco` primitives**:
   - Kept **`-a` / `--ask` + piped `stdin`** (`ChatCli.runOneShot` with clean `stdout` for Unix pipelines), **`search_files`** (`SearchFilesTool` pure-Java workspace grep), and **per-plugin `"keywords"` routing + `./plugins/<bundle>/*.json` subfolder bundles** (`PluginLoader` + `ToolRouter`).

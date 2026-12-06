@@ -2,6 +2,8 @@ package com.ecco.tools.plugin;
 
 import com.ecco.tools.Tool;
 import com.ecco.tools.ToolRegistry;
+import com.ecco.tools.forge.JavaSourceToolCompiler;
+import com.ecco.tools.forge.JavaSourceToolCompiler.CompileResult;
 import com.ecco.tools.plugin.ToolPlugin.ToolPluginContext;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -71,12 +73,15 @@ public final class PluginLoader {
                 if (!seenDirs.add(dir) || !Files.isDirectory(dir)) {
                     continue;
                 }
-                // Scan both top-level ./plugins/*.json and bundle subfolders ./plugins/<bundle>/*.json
-                List<Path> jsonFiles;
+                // Scan both top-level ./plugins/* and bundle subfolders ./plugins/<bundle>/* (.json & .java)
+                List<Path> pluginFiles;
                 try (Stream<Path> stream = Files.walk(dir, 2)) {
-                    jsonFiles = stream
+                    pluginFiles = stream
                             .filter(Files::isRegularFile)
-                            .filter(p -> p.getFileName().toString().endsWith(".json"))
+                            .filter(p -> {
+                                String n = p.getFileName().toString();
+                                return n.endsWith(".json") || n.endsWith(".java");
+                            })
                             .sorted(Comparator.comparing(Path::toString))
                             .toList();
                 } catch (IOException e) {
@@ -84,17 +89,34 @@ public final class PluginLoader {
                     continue;
                 }
 
-                for (Path file : jsonFiles) {
+                JavaSourceToolCompiler javaCompiler = null;
+                for (Path file : pluginFiles) {
+                    String fileName = file.getFileName().toString();
+                    String relLabel = dir.relativize(file).toString().replace('\\', '/');
                     try {
-                        JsonCommandTool tool = parseJsonPlugin(file, context.workspaceDir());
-                        String relLabel = dir.relativize(file).toString().replace('\\', '/');
-                        registry.register(
-                                tool,
-                                tool.enabledByDefault(),
-                                "plugin:" + relLabel);
-                        count++;
+                        if (fileName.endsWith(".json")) {
+                            JsonCommandTool tool = parseJsonPlugin(file, context.workspaceDir());
+                            registry.register(
+                                    tool,
+                                    tool.enabledByDefault(),
+                                    "plugin:" + relLabel);
+                            count++;
+                        } else if (fileName.endsWith(".java")) {
+                            if (javaCompiler == null) {
+                                javaCompiler = new JavaSourceToolCompiler();
+                            }
+                            String rawSrc = Files.readString(file, StandardCharsets.UTF_8);
+                            boolean enabledByDefault = !rawSrc.contains("@ecco.enabled false");
+                            CompileResult res = javaCompiler.compileFromSource(rawSrc);
+                            if (res.success()) {
+                                registry.register(res.tool(), enabledByDefault, "java-plugin:" + relLabel);
+                                count++;
+                            } else {
+                                warnings.add("Skipped Java plugin '" + relLabel + "': " + res.formattedDiagnostics());
+                            }
+                        }
                     } catch (IOException | RuntimeException e) {
-                        warnings.add("Skipped invalid plugin '" + file.getFileName() + "': " + e.getMessage());
+                        warnings.add("Skipped invalid plugin '" + relLabel + "': " + e.getMessage());
                     }
                 }
             }
