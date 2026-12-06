@@ -4,6 +4,13 @@ A concise log of architectural changes and local-inference experiments as Ecco e
 
 ## 2026-12-06 — Finite Java Tool Forge (`/forge`), 4-Gate Grader, Multi-Tool Composition, & Grug Trim
 
+### Explicit Mode & Percentage Visualizer + Fast Metal `/forge` Fix
+- **Explicit `[MODE: ...]` cockpit display with `%` completion bars (`ProgressVisualizer` + `OllamaModelClient`)**:
+  - Replaced compact stage crumbs with unmistakable plain-English modes and percentage bars on every stage: `[MODE: SENDING]`, `[MODE: LOADING MODEL] [████░░░░] ~50% into RAM/GPU`, `[MODE: PROCESSING] reading ~480 tok [████░░░░] ~50%`, `[MODE: WRITING] [██░░░░░░] 25% (~150/600 tok @ 21.0 tok/s)`, and `[MODE: RUNNING TOOL]`.
+  - Added a real-time cold-load `/api/ps` watcher (`startColdLoadWatcher` → `InferenceObserver.onModelLoaded()`) so `LOADING MODEL` transitions to `PROCESSING` at the exact moment Ollama finishes loading weights into RAM/GPU.
+- **Fixed `/forge` speed (`6m` → `~25s`) & observer wiring**:
+  - Wired `PhaseHandle` observers into `ToolForge` (per attempt `forge 1/2`, `forge 2/2`, plus `grading`) and `/compact`, added explicit Gate 1–2 status messages, and defaulted `/forge` to Metal-accelerated `Ministral-3-3B` (`~21 tok/s`, keeping `--deep` optional for 7B CPU).
+
 ### Single-File Java Tool Forge (`/forge`), 4-Gate Grader, & `ToolComposer`
 - **Defined Ecco's 4 Core Goals (`README.md`)**: Everyday hardware + readable Java 21, small finite auditable tools ("one-screen rule"), multi-tool composition over monoliths, and guarded self-extension (`Forge & Grade`).
 - **Built runtime single-file `.java` plugin compilation & `/forge <goal>` (`com.ecco.tools.forge`)**:

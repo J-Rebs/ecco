@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -396,7 +397,20 @@ public class OllamaModelClient implements ModelClient {
                 .build();
 
         obs.onProcessingPrompt(warmInMemory);
-        HttpResponse<InputStream> response = sendCancellable(request, token);
+        AtomicBoolean stopLoadWatch = new AtomicBoolean(false);
+        Thread loadWatcher = null;
+        if (!warmInMemory && obs != InferenceObserver.NOOP) {
+            loadWatcher = startColdLoadWatcher(modelName, obs, token, stopLoadWatch);
+        }
+        HttpResponse<InputStream> response;
+        try {
+            response = sendCancellable(request, token);
+        } finally {
+            stopLoadWatch.set(true);
+            if (loadWatcher != null) {
+                loadWatcher.interrupt();
+            }
+        }
         if (response == null) {
             return new ChatTurnResult("", List.of(), ChatMetrics.empty());
         }
@@ -539,6 +553,33 @@ public class OllamaModelClient implements ModelClient {
         if (response.statusCode() != 404 && (response.statusCode() < 200 || response.statusCode() >= 300)) {
             throw new IOException("Failed to unload model '" + modelName + "' (HTTP " + response.statusCode() + ")");
         }
+    }
+
+    private Thread startColdLoadWatcher(
+            String modelName,
+            InferenceObserver obs,
+            CancellationToken token,
+            AtomicBoolean stopFlag) {
+        Thread watcher = new Thread(() -> {
+            while (!stopFlag.get() && !token.isCancelled()) {
+                try {
+                    Thread.sleep(500L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                if (stopFlag.get() || token.isCancelled()) {
+                    return;
+                }
+                if (isModelLoaded(modelName)) {
+                    obs.onModelLoaded();
+                    return;
+                }
+            }
+        }, "ecco-load-watcher");
+        watcher.setDaemon(true);
+        watcher.start();
+        return watcher;
     }
 
     static String normalizeModelName(String modelName) {

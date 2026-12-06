@@ -1139,7 +1139,7 @@ public class ChatCli {
         try (PhaseHandle phase = visualizer.startThinking(
                 "compacting", currentModel, estimateMessagesTokens(prompt))) {
             ChatTurnResult result = modelClient.chatWithTools(
-                    currentModel, prompt, List.of(), null, cancellation);
+                    currentModel, prompt, List.of(), null, phase, cancellation);
             phase.clearForOutput();
             if (cancellation.isCancelled() || result.content().isBlank()) {
                 out.println("[interrupted — memory unchanged]");
@@ -1300,14 +1300,24 @@ public class ChatCli {
         }
     }
 
-    private void handleForgeCommand(String goal) throws IOException {
+    private void handleForgeCommand(String rawInput) throws IOException {
+        boolean useDeep = false;
+        String goal = rawInput == null ? "" : rawInput.trim();
+        if (goal.startsWith("--deep ")) {
+            useDeep = true;
+            goal = goal.substring("--deep ".length()).trim();
+        } else if (goal.equals("--deep")) {
+            goal = "";
+        }
+
         if (goal.isEmpty()) {
             out.println("""
-                    Usage: /forge <what the new small tool should do>
-                    Example:
+                    Usage: /forge [--deep] <what the new small tool should do>
+                    Examples:
                       /forge Count lines, words, and characters in a local UTF-8 text file
+                      /forge --deep Parse .properties files and list duplicate keys
                     How it works:
-                      1. Drafts a small, finite single-file Java 21 `Tool` (<= 180 lines, read-only/compute).
+                      1. Drafts a small, finite single-file Java 21 `Tool` (<= 180 lines, read-only/compute) using your fast Metal model (or 7B `--think-model` with `--deep`).
                       2. Runs Gate 1 (static safety & line-count audit) + Gate 2 (`javac` compile & contract check).
                       3. Shows you the source code & asks `[y/N]` before running Gate 3 (smoke test) + Gate 4 (scorecard).
                       4. Only saves & enables passing tools (`>= 7/10`) in `./plugins/forged/` if you approve.""");
@@ -1315,15 +1325,15 @@ public class ChatCli {
         }
 
         String authorModel = currentModel;
-        boolean swapThinker = canUseThinkRelay() && modelClient.isModelAvailable(thinkModel);
+        boolean swapThinker = useDeep && canUseThinkRelay() && modelClient.isModelAvailable(thinkModel);
         if (swapThinker) {
-            out.println("[forge 1/4] Using deeper local model `" + thinkModel + "` to author Java tool (unloading "
+            out.println("[forge 1/4] Using deeper CPU model `" + thinkModel + "` (--deep requested; unloading "
                     + ProgressVisualizer.shortModelName(currentModel) + " temporarily)...");
             out.flush();
             unloadModelQuietly(currentModel);
             authorModel = thinkModel;
         } else {
-            out.println("[forge 1/4] Drafting single-file Java tool with `"
+            out.println("[forge 1/4] Drafting finite Java tool with fast `"
                     + ProgressVisualizer.shortModelName(authorModel) + "`...");
             out.flush();
         }
@@ -1335,9 +1345,7 @@ public class ChatCli {
 
         DraftResult draft;
         try {
-            try (PhaseHandle ignored = visualizer.startTurn("forge", authorModel, 450, 0, 900)) {
-                draft = forge.draftAndVerifyStatic(authorModel, goal, cancellation);
-            }
+            draft = forge.draftAndVerifyStatic(authorModel, goal, visualizer, out, cancellation);
             if (cancellation.isCancelled()) {
                 out.println("\n[interrupted]");
                 return;
@@ -1380,7 +1388,7 @@ public class ChatCli {
                     goal,
                     draft.staticCheck(),
                     draft.testArgs(),
-                    (g, args, smokeOut) -> forge.llmOutputRubric(judgeModel, g, args, smokeOut, cancellation));
+                    (g, args, smokeOut) -> forge.llmOutputRubric(judgeModel, g, args, smokeOut, visualizer, cancellation));
 
             if (!report.smokeOutput().isBlank()) {
                 out.println("\n--- Captured Smoke-Test Output ---\n" + report.smokeOutput() + "\n----------------------------------");

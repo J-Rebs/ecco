@@ -30,6 +30,12 @@ public interface InferenceObserver {
     default void onProcessingPrompt(boolean modelWarmInMemory) {}
 
     /**
+     * Fired during a cold start at the exact moment {@code /api/ps} confirms the
+     * model weights have finished loading into RAM/GPU and prompt prefill begins.
+     */
+    default void onModelLoaded() {}
+
+    /**
      * Fired on each streamed assistant text piece during reply generation.
      */
     default void onReplyChunk(String piece) {}

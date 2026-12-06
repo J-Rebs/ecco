@@ -58,50 +58,50 @@ class ProgressVisualizerTest {
     }
 
     @Test
-    void formatsExplicitSendLoadProcessWriteAndToolStagesClearly() {
+    void formatsExplicitModesWithPercentageBarsClearly() {
         String sendLine = ProgressVisualizer.formatSnapshot(
                 new TurnSnapshot(Stage.SEND, "Ministral-3-3B", 480, 2, 3800, false,
                         0.1, 0.0, 0.0, 4.5, 4.0, 0, 600, "", 0),
                 false);
-        assertTrue(sendLine.contains("[1/3 SEND → process → write]"));
-        assertTrue(sendLine.contains("passing ~480 tok (+2 tools)"));
+        assertTrue(sendLine.contains("[MODE: SENDING]"), sendLine);
+        assertTrue(sendLine.contains("passing ~480 tok (+2 tools)"), sendLine);
 
         String loadLine = ProgressVisualizer.formatSnapshot(
                 new TurnSnapshot(Stage.LOAD, "Ministral-3-3B", 480, 2, 3800, true,
-                        2.1, 0.0, 0.0, 4.5, 4.0, 0, 600, "", 2),
+                        2.25, 0.0, 0.0, 4.5, 4.0, 0, 600, "", 2),
                 false);
-        assertTrue(loadLine.contains("[sent 480t ✓ → LOAD MODEL → process → write]"));
-        assertTrue(loadLine.contains("warming RAM/GPU"));
+        assertTrue(loadLine.contains("[MODE: LOADING MODEL]"), loadLine);
+        assertTrue(loadLine.contains("~50% into RAM/GPU"), loadLine);
 
         String processLine = ProgressVisualizer.formatSnapshot(
                 new TurnSnapshot(Stage.PROCESS, "Ministral-3-3B", 480, 2, 3800, false,
                         2.0, 0.0, 0.0, 4.5, 4.0, 0, 600, "", 3),
                 false);
-        assertTrue(processLine.contains("[sent 480t ✓ → 2/3 PROCESS → write]"));
-        assertTrue(processLine.contains("reading ~480 tok"));
-        assertTrue(processLine.contains("50%"));
+        assertTrue(processLine.contains("[MODE: PROCESSING]"), processLine);
+        assertTrue(processLine.contains("reading ~480 tok"), processLine);
+        assertTrue(processLine.contains("~50%"), processLine);
 
         String writeLine = ProgressVisualizer.formatSnapshot(
                 new TurnSnapshot(Stage.WRITE, "Ministral-3-3B", 480, 2, 3800, false,
-                        6.4, 1.4, 5.0, 4.5, 4.0, 105, 600, "", 4),
+                        6.4, 1.4, 5.0, 4.5, 4.0, 150, 600, "", 4),
                 false);
-        assertTrue(writeLine.contains("[sent ✓ → proc 1.4s ✓ → 3/3 WRITE]"));
-        assertTrue(writeLine.contains("~105/600 tok"));
-        assertTrue(writeLine.contains("21.0 tok/s"));
+        assertTrue(writeLine.contains("[MODE: WRITING]"), writeLine);
+        assertTrue(writeLine.contains("25% (~150/600 tok @ 30.0 tok/s)"), writeLine);
 
         String toolLine = ProgressVisualizer.formatSnapshot(
                 new TurnSnapshot(Stage.TOOL, "Ministral-3-3B", 480, 3, 4100, false,
                         1.5, 1.4, 0.1, 4.5, 4.0, 0, 600, "weather_climate", 5),
                 false);
-        assertTrue(toolLine.contains("[sent ✓ → proc 1.4s ✓ → 3/3 TOOL]"));
-        assertTrue(toolLine.contains("requesting weather_climate"));
+        assertTrue(toolLine.contains("[MODE: TOOL CALL]"), toolLine);
+        assertTrue(toolLine.contains("requesting weather_climate"), toolLine);
 
-        // Verify live observer transitions on PhaseHandle
+        // Verify live observer transitions on PhaseHandle (including onModelLoaded!)
         ProgressVisualizer viz = new ProgressVisualizer(new PrintWriter(new StringWriter()), false);
         try (PhaseHandle handle = viz.startTurn("ecco", "ministral-3:3b", 400, 2, 600)) {
             assertEquals(Stage.SEND, handle.snapshot(0).stage());
             handle.onSendingPayload(2048, 3, 2);
             handle.onProcessingPrompt(false);
+            handle.onModelLoaded();
             handle.onReplyChunk("Hello ");
             handle.onReplyChunk("world!");
             TurnSnapshot writing = handle.snapshot(1);

@@ -3,14 +3,18 @@ package com.ecco.tools.forge;
 import com.ecco.model.CancellationToken;
 import com.ecco.model.ChatMessage;
 import com.ecco.model.ChatMessage.Role;
+import com.ecco.model.InferenceObserver;
 import com.ecco.model.ModelClient;
 import com.ecco.tools.forge.ToolGrader.JudgeVerdict;
 import com.ecco.tools.forge.ToolGrader.StaticCheckResult;
+import com.ecco.ui.ProgressVisualizer;
+import com.ecco.ui.ProgressVisualizer.PhaseHandle;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import java.io.IOException;
+import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -73,6 +77,15 @@ public final class ToolForge {
             String authorModel,
             String goal,
             CancellationToken cancellation) throws IOException {
+        return draftAndVerifyStatic(authorModel, goal, null, null, cancellation);
+    }
+
+    public DraftResult draftAndVerifyStatic(
+            String authorModel,
+            String goal,
+            ProgressVisualizer visualizer,
+            PrintWriter statusOut,
+            CancellationToken cancellation) throws IOException {
         List<ChatMessage> messages = new ArrayList<>();
         messages.add(ChatMessage.of(Role.SYSTEM, FORGE_SYSTEM_PROMPT));
         messages.add(ChatMessage.of(Role.USER,
@@ -81,21 +94,42 @@ public final class ToolForge {
         String lastSource = "";
         Map<String, String> lastArgs = Map.of();
         StaticCheckResult lastCheck = null;
+        int replyBudget = modelClient.replyTokenBudget(authorModel);
 
         for (int attempt = 1; attempt <= 2; attempt++) {
             if (cancellation.isCancelled()) {
                 break;
             }
-            String reply = modelClient.chatWithTools(
-                    authorModel, messages, List.of(), null, cancellation).content();
+            int estPromptTok = Math.max(300, messages.stream().mapToInt(m -> m.content().length() / 4).sum());
+            String reply;
+            if (visualizer != null) {
+                try (PhaseHandle phase = visualizer.startTurn(
+                        "forge " + attempt + "/2", authorModel, estPromptTok, 0, replyBudget)) {
+                    reply = modelClient.chatWithTools(
+                            authorModel, messages, List.of(), null, phase, cancellation).content();
+                }
+            } else {
+                reply = modelClient.chatWithTools(
+                        authorModel, messages, List.of(), null, InferenceObserver.NOOP, cancellation).content();
+            }
             if (cancellation.isCancelled()) {
                 break;
+            }
+            if (statusOut != null) {
+                statusOut.println("[forge] Attempt " + attempt + "/2 drafted — running Gate 1 (safety) & Gate 2 (javac)...");
+                statusOut.flush();
             }
             lastArgs = extractTestArgs(reply);
             lastSource = extractJavaSource(reply);
             lastCheck = grader.checkStaticAndCompile(lastSource);
             if (lastCheck.passed()) {
                 return new DraftResult(true, lastSource, lastArgs, lastCheck, attempt);
+            }
+
+            if (attempt < 2 && statusOut != null && !lastCheck.issues().isEmpty()) {
+                statusOut.println("[forge] Attempt 1 javac/audit issue: " + lastCheck.issues().get(0));
+                statusOut.println("[forge] Auto-fixing in attempt 2/2...");
+                statusOut.flush();
             }
 
             // Feed exact compiler / safety errors back for 1 self-healing retry!
@@ -114,6 +148,7 @@ public final class ToolForge {
             String goal,
             Map<String, String> testArgs,
             String smokeOutput,
+            ProgressVisualizer visualizer,
             CancellationToken cancellation) {
         try {
             List<ChatMessage> msgs = List.of(
@@ -126,7 +161,14 @@ public final class ToolForge {
                             "Goal: " + goal
                                     + "\nTest args: " + testArgs
                                     + "\nActual output:\n" + clip(smokeOutput, 900)));
-            String res = modelClient.chatWithTools(judgeModel, msgs, List.of(), null, cancellation).content();
+            String res;
+            if (visualizer != null) {
+                try (PhaseHandle phase = visualizer.startTurn("grading", judgeModel, 260, 0, 120)) {
+                    res = modelClient.chatWithTools(judgeModel, msgs, List.of(), null, phase, cancellation).content();
+                }
+            } else {
+                res = modelClient.chatWithTools(judgeModel, msgs, List.of(), null, cancellation).content();
+            }
             int pts = 1;
             Matcher m = Pattern.compile("SCORE\\s*:\\s*([012])").matcher(res);
             if (m.find()) {
