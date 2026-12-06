@@ -1353,6 +1353,9 @@ public class ChatCli {
             if (!draft.compiledCleanly() || draft.staticCheck() == null || !draft.staticCheck().passed()) {
                 out.println("\n[forge] Draft failed static safety / `javac` checks after "
                         + draft.attemptsUsed() + " attempt(s):");
+                if (draft.truncated()) {
+                    out.println("  - Model output was truncated before finishing the Java class (hit reply token limit).");
+                }
                 if (draft.staticCheck() != null) {
                     for (String issue : draft.staticCheck().issues()) {
                         out.println("  - " + issue);
@@ -1362,6 +1365,11 @@ public class ChatCli {
                     out.print(replyRenderer.renderReply("drafted source (not loaded)",
                             "```java\n" + draft.javaSource() + "\n```", "failed static gates"));
                 }
+                String firstIssue = (draft.staticCheck() != null && !draft.staticCheck().issues().isEmpty())
+                        ? draft.staticCheck().issues().get(0)
+                        : "static check failed";
+                recordForgeOutcome(goal, "FAILED static/javac checks after " + draft.attemptsUsed()
+                        + " attempt(s): " + firstIssue + (draft.truncated() ? " (output truncated)" : ""));
                 return;
             }
 
@@ -1397,6 +1405,8 @@ public class ChatCli {
 
             if (!report.passed()) {
                 out.println("[forge] Tool did not meet passing threshold (" + ToolGrader.PASSING_SCORE + "/10) — discarded.");
+                recordForgeOutcome(goal, "FAILED execution grading (" + report.scoreOutOfTen()
+                        + "/10) for `" + toolName + "` — discarded.");
                 return;
             }
 
@@ -1409,14 +1419,31 @@ public class ChatCli {
                 toolRegistry.register(draft.staticCheck().compileResult().tool(), true,
                         "java-plugin:forged/" + saved.getFileName());
                 out.println("Saved & enabled Java tool `" + toolName + "` (" + saved + ").");
+                recordForgeOutcome(goal, "SUCCEEDED: forged, graded (" + report.scoreOutOfTen()
+                        + "/10), saved to " + saved.getFileName() + ", and enabled `" + toolName + "`.");
             } else {
                 out.println("[forge] Discarded — nothing written to disk.");
+                recordForgeOutcome(goal, "Discarded `" + toolName + "` (user declined save).");
             }
         } finally {
             activeRequest.compareAndSet(cancellation, null);
             if (swapThinker) {
                 unloadModelQuietly(thinkModel);
             }
+        }
+    }
+
+    private void recordForgeOutcome(String goal, String outcome) {
+        ChatMessage userNote = ChatMessage.of(Role.USER, "/forge " + goal);
+        ChatMessage assistantNote = ChatMessage.of(Role.ASSISTANT, "[/forge result] " + outcome);
+        memory.add(userNote);
+        memory.add(assistantNote);
+        foldEvictedIntoScrollingSummary();
+        try {
+            store.appendMessage(currentSessionFile, userNote);
+            store.appendMessage(currentSessionFile, assistantNote);
+        } catch (IOException ignored) {
+            // Best-effort session log for slash command outcomes.
         }
     }
 

@@ -134,6 +134,15 @@ public interface ModelClient {
     }
 
     /**
+     * Returns a view of this client configured with a higher/custom maximum reply
+     * token budget (for example, when {@code /forge} drafts a full Java source
+     * file). Providers that do not support per-call overrides return {@code this}.
+     */
+    default ModelClient withReplyBudget(int maxReplyTokens) {
+        return this;
+    }
+
+    /**
      * Releases the given model from local memory if supported by the backend.
      * Remote or stateless providers can leave this as a no-op.
      */

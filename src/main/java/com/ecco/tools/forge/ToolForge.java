@@ -3,6 +3,7 @@ package com.ecco.tools.forge;
 import com.ecco.model.CancellationToken;
 import com.ecco.model.ChatMessage;
 import com.ecco.model.ChatMessage.Role;
+import com.ecco.model.ChatTurnResult;
 import com.ecco.model.InferenceObserver;
 import com.ecco.model.ModelClient;
 import com.ecco.tools.forge.ToolGrader.JudgeVerdict;
@@ -29,35 +30,61 @@ import java.util.regex.Pattern;
 /**
  * Self-healing single-file Java tool generator ({@code /forge <goal>}).
  *
- * <p>Drafts a small, finite ({@code <= 180} non-blank lines) read-only {@code Tool}
- * implementation in pure Java 21, verifies it against {@link ToolGrader}'s static
- * safety &amp; {@code javac} contract gates (retrying once with compiler diagnostics
- * if needed), and prepares a concrete {@code testArgs} smoke test for user approval.
+ * <p>
+ * Drafts a small, finite ({@code <= 180} non-blank lines) read-only
+ * {@code Tool}
+ * implementation in pure Java 21, verifies it against {@link ToolGrader}'s
+ * static
+ * safety &amp; {@code javac} contract gates (retrying once with compiler
+ * diagnostics
+ * if needed), and prepares a concrete {@code testArgs} smoke test for user
+ * approval.
  */
 public final class ToolForge {
 
-    private static final Pattern JAVA_FENCE = Pattern.compile("(?is)```(?:java)?\\s*\\n(.*?)```");
+    /** Higher token cap than normal chat so a 60-90 line Java tool never truncates mid-class. */
+    public static final int FORGE_REPLY_TOKENS = 1400;
+
+    private static final Pattern EXPLICIT_JAVA_FENCE = Pattern.compile("(?is)```java\\s*\\n(.*?)```");
+    private static final Pattern ANY_FENCE = Pattern.compile("(?is)```[a-zA-Z0-9_-]*\\s*\\n(.*?)```");
+    private static final Pattern UNCLOSED_JAVA_FENCE = Pattern.compile("(?is)```java\\s*\\n(.*)$");
     private static final Pattern TEST_ARGS_LINE = Pattern.compile(
             "(?im)^\\s*[`*_]*TEST_ARGS[`*_]*\\s*:\\s*`*(\\{.*?\\})`*\\s*$");
 
     private static final String FORGE_SYSTEM_PROMPT = """
             You write small, finite, auditable single-file Java 21 tools for Ecco.
             Output ONLY two things:
-            1. First line: `TEST_ARGS: {"param":"sample_value"}` (concrete sample inputs to smoke-test the tool offline/locally).
-            2. One ```java fenced block containing a single `public final class <Name>Tool implements Tool` (NO `package` statement, <= 90 lines).
+            1. Line 1 (plain text, NO triple backticks around it): TEST_ARGS: {"param":"sample_value"}
+            2. One ```java fenced block with a single `public final class <PascalCase>Tool implements Tool` (NO `package` statement, <= 70 lines).
 
             Hard rules enforced by the compiler & safety auditor:
-            - Allowed imports: `com.ecco.tools.Tool`, `com.ecco.model.ToolDefinition`, `java.nio.file.*`, `java.net.http.*`, `java.time.*`, `java.util.*`, `java.io.IOException`.
-            - FORBIDDEN: `ProcessBuilder`, `Runtime.getRuntime()`, `System.exit`, `Files.write*`, `Files.delete*`, `FileWriter`, `FileOutputStream`, `setAccessible`. Tools must be read-only or pure computation!
-            - Implement every required method concisely on `com.ecco.tools.Tool`:
-              - `public String name()` -> lowercase `snake_case`
-              - `public String description()` -> concise 1-sentence summary
-              - `public Set<String> triggerKeywords()` -> `Set.of("kw1", "kw2", "kw3")`
-              - `public String scopeAndLimits()` -> honest 1-sentence statement of what it CAN and CANNOT do
-              - `public ToolDefinition definition()` -> USE THE 1-LINE HELPER:
-                `return ToolDefinition.stringSchema(name(), description(), Map.of("param", "description"), List.of("param"));`
-              - `public String describeAction(Map<String, String> arguments)`
-              - `public String execute(Map<String, String> arguments) throws IOException` -> return concise plain text (<= 1800 chars), returning `"[error] ..."` on missing/bad input.
+            - Allowed imports: `com.ecco.tools.Tool`, `com.ecco.model.ToolDefinition`, `java.nio.file.*`, `java.net.URI`, `java.net.http.*`, `java.time.*`, `java.util.*`, `java.io.IOException`.
+            - Only use REAL JDK 21 classes (e.g. `HttpClient`, `HttpRequest`, `HttpResponse`, `HttpHeaders` — NEVER `java.net.http.Headers`).
+            - NEVER invent placeholder API keys (like `"YOUR_API_KEY"`). Use public no-key endpoints or local/pure computation.
+            - FORBIDDEN: `ProcessBuilder`, `Runtime.getRuntime()`, `System.exit`, `Files.write*`, `Files.delete*`, `FileWriter`, `FileOutputStream`, `setAccessible`.
+            - Exact required skeleton (keep it concise, <= 70 lines):
+              ```java
+              import com.ecco.model.ToolDefinition;
+              import com.ecco.tools.Tool;
+              import java.io.IOException;
+              import java.util.List;
+              import java.util.Map;
+              import java.util.Set;
+
+              public final class ExampleTool implements Tool {
+                  @Override public String name() { return "example_tool"; }
+                  @Override public String description() { return "One-sentence summary."; }
+                  @Override public Set<String> triggerKeywords() { return Set.of("kw1", "kw2", "kw3"); }
+                  @Override public String scopeAndLimits() { return "Honest 1-sentence scope & limits."; }
+                  @Override public ToolDefinition definition() {
+                      return ToolDefinition.stringSchema(name(), description(), Map.of("param", "desc"), List.of("param"));
+                  }
+                  @Override public String describeAction(Map<String, String> arguments) { return "Run example"; }
+                  @Override public String execute(Map<String, String> arguments) throws IOException {
+                      return "concise plain text <= 1800 chars";
+                  }
+              }
+              ```
             """;
 
     public record DraftResult(
@@ -65,7 +92,9 @@ public final class ToolForge {
             String javaSource,
             Map<String, String> testArgs,
             StaticCheckResult staticCheck,
-            int attemptsUsed) {}
+            int attemptsUsed,
+            boolean truncated) {
+    }
 
     private final ModelClient modelClient;
     private final ToolGrader grader;
@@ -93,39 +122,46 @@ public final class ToolForge {
         messages.add(ChatMessage.of(Role.USER,
                 "Build a small, finite single-file Java 21 Tool for this goal:\n" + goal));
 
+        ModelClient forgeClient = modelClient.withReplyBudget(FORGE_REPLY_TOKENS);
         String lastSource = "";
         Map<String, String> lastArgs = Map.of();
         StaticCheckResult lastCheck = null;
-        int replyBudget = modelClient.replyTokenBudget(authorModel);
+        boolean lastTruncated = false;
+        int replyBudget = Math.max(forgeClient.replyTokenBudget(authorModel), FORGE_REPLY_TOKENS);
 
         for (int attempt = 1; attempt <= 2; attempt++) {
             if (cancellation.isCancelled()) {
                 break;
             }
             int estPromptTok = Math.max(300, messages.stream().mapToInt(m -> m.content().length() / 4).sum());
-            String reply;
+            ChatTurnResult turn;
             if (visualizer != null) {
                 try (PhaseHandle phase = visualizer.startTurn(
                         "forge " + attempt + "/2", authorModel, estPromptTok, 0, replyBudget)) {
-                    reply = modelClient.chatWithTools(
-                            authorModel, messages, List.of(), null, phase, cancellation).content();
+                    turn = forgeClient.chatWithTools(
+                            authorModel, messages, List.of(), null, phase, cancellation);
                 }
             } else {
-                reply = modelClient.chatWithTools(
-                        authorModel, messages, List.of(), null, InferenceObserver.NOOP, cancellation).content();
+                turn = forgeClient.chatWithTools(
+                        authorModel, messages, List.of(), null, InferenceObserver.NOOP, cancellation);
             }
             if (cancellation.isCancelled()) {
                 break;
             }
+            String reply = turn.content();
+            lastTruncated = looksTruncated(reply, turn.metrics().outputTokens(), replyBudget);
             if (statusOut != null) {
-                statusOut.println("[forge] Attempt " + attempt + "/2 drafted — running Gate 1 (safety) & Gate 2 (javac)...");
+                statusOut.println(
+                        "[forge] Attempt " + attempt + "/2 drafted"
+                                + (lastTruncated ? " (warning: reply hit token limit)" : "")
+                                + " — running Gate 1 (safety) & Gate 2 (javac)...");
                 statusOut.flush();
             }
             lastArgs = extractTestArgs(reply);
             lastSource = extractJavaSource(reply);
             lastCheck = grader.checkStaticAndCompile(lastSource);
             if (lastCheck.passed()) {
-                return new DraftResult(true, lastSource, lastArgs, lastCheck, attempt);
+                return new DraftResult(true, lastSource, lastArgs, lastCheck, attempt, false);
             }
 
             if (attempt < 2 && statusOut != null && !lastCheck.issues().isEmpty()) {
@@ -136,13 +172,17 @@ public final class ToolForge {
 
             // Feed exact compiler / safety errors back for 1 self-healing retry!
             messages.add(ChatMessage.of(Role.ASSISTANT, reply));
+            String truncationHint = lastTruncated
+                    ? "\nNote: Your previous reply was truncated mid-class. Make the class shorter (<= 60 lines) and close all braces."
+                    : "";
             messages.add(ChatMessage.of(Role.USER,
                     "Static check / javac failed with:\n"
                             + String.join("\n", lastCheck.issues())
-                            + "\n\nFix all errors above and output `TEST_ARGS: {...}` followed by the corrected single ```java class."));
+                            + truncationHint
+                            + "\n\nFix all errors above. Output plain-text `TEST_ARGS: {...}` (NOT in a code fence) followed by one complete ```java class."));
         }
 
-        return new DraftResult(false, lastSource, lastArgs, lastCheck, 2);
+        return new DraftResult(false, lastSource, lastArgs, lastCheck, 2, lastTruncated);
     }
 
     public JudgeVerdict llmOutputRubric(
@@ -199,15 +239,46 @@ public final class ToolForge {
         if (reply == null || reply.isBlank()) {
             return "";
         }
-        Matcher m = JAVA_FENCE.matcher(reply);
-        if (m.find()) {
-            return m.group(1).strip();
+        // 1. Always prefer an explicit ```java ... ``` block (skips fenced TEST_ARGS blocks!).
+        Matcher explicit = EXPLICIT_JAVA_FENCE.matcher(reply);
+        if (explicit.find()) {
+            return explicit.group(1).strip();
         }
+        // 2. Otherwise scan all fenced blocks and pick the one containing a Java class declaration.
+        Matcher any = ANY_FENCE.matcher(reply);
+        while (any.find()) {
+            String block = any.group(1).strip();
+            if (block.contains("class ") || block.contains("implements Tool")) {
+                return block;
+            }
+        }
+        // 3. If the model was truncated mid-file inside an unclosed ```java fence, return the partial source.
+        Matcher unclosed = UNCLOSED_JAVA_FENCE.matcher(reply);
+        if (unclosed.find()) {
+            return unclosed.group(1).strip();
+        }
+        // 4. Fallback: strip prose before the first import / public class declaration.
         int idx = reply.indexOf("import ");
         if (idx < 0) {
             idx = reply.indexOf("public ");
         }
         return idx >= 0 ? reply.substring(idx).strip() : reply.strip();
+    }
+
+    static boolean looksTruncated(String reply, int outputTokens, int replyBudget) {
+        if (reply == null || reply.isBlank()) {
+            return false;
+        }
+        if (outputTokens > 0 && replyBudget > 0 && outputTokens >= replyBudget - 2) {
+            return true;
+        }
+        int fences = 0;
+        int pos = 0;
+        while ((pos = reply.indexOf("```", pos)) >= 0) {
+            fences++;
+            pos += 3;
+        }
+        return (fences % 2) == 1;
     }
 
     static Map<String, String> extractTestArgs(String reply) {

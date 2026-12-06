@@ -10,6 +10,10 @@ A concise log of architectural changes and local-inference experiments as Ecco e
   - Added a real-time cold-load `/api/ps` watcher (`startColdLoadWatcher` → `InferenceObserver.onModelLoaded()`) so `LOADING MODEL` transitions to `PROCESSING` at the exact moment Ollama finishes loading weights into RAM/GPU.
 - **Fixed `/forge` speed (`6m` → `~25s`) & observer wiring**:
   - Wired `PhaseHandle` observers into `ToolForge` (per attempt `forge 1/2`, `forge 2/2`, plus `grading`) and `/compact`, added explicit Gate 1–2 status messages, and defaulted `/forge` to Metal-accelerated `Ministral-3-3B` (`~21 tok/s`, keeping `--deep` optional for 7B CPU).
+- **Fixed `/forge` `javac` failure root causes (`ToolForge`, `ModelClient`, `OllamaModelClient`, `ChatCli`)**:
+  - Fixed `ToolForge.extractJavaSource` grabbing a plain fenced ```` ```TEST_ARGS``` ```` block instead of the ```` ```java ```` block (now prefers explicit ```` ```java ```` fences, scans all fences for `class ` / `implements Tool`, and recovers partial code from unclosed fences).
+  - Raised `/forge` reply budget from `600` → `1400` tokens via `ModelClient.withReplyBudget(1400)` + added `looksTruncated(...)` detection and a copyable 12-line `Tool` skeleton in `FORGE_SYSTEM_PROMPT`.
+  - Recorded `/forge` outcomes into `SessionMemory` (`ChatCli.recordForgeOutcome`) so follow-up questions in chat accurately reflect whether forging succeeded or failed.
 
 ### Single-File Java Tool Forge (`/forge`), 4-Gate Grader, & `ToolComposer`
 - **Defined Ecco's 4 Core Goals (`README.md`)**: Everyday hardware + readable Java 21, small finite auditable tools ("one-screen rule"), multi-tool composition over monoliths, and guarded self-extension (`Forge & Grade`).

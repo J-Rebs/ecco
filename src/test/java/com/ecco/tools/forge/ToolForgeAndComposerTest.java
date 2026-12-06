@@ -232,4 +232,46 @@ class ToolForgeAndComposerTest {
         assertTrue(expanded.categories().contains(ToolCategory.NAVIGATION));
         assertTrue(expanded.categories().contains(ToolCategory.WEB));
     }
+
+    @Test
+    void extractJavaSourceSkipsFencedTestArgsAndDetectsTruncation() {
+        // Reproduces exact Ministral-3-3B output where TEST_ARGS was wrapped in ``` ... ``` before ```java ... ```
+        String replyWithFencedTestArgs = """
+                ```
+                TEST_ARGS: {"symbol":"AAPL","limit":"3"}
+                ```
+
+                ```java
+                import com.ecco.tools.Tool;
+                public final class DemoTool implements Tool {
+                }
+                ```
+                """;
+        String extracted = ToolForge.extractJavaSource(replyWithFencedTestArgs);
+        assertTrue(extracted.contains("public final class DemoTool implements Tool"), extracted);
+        assertFalse(extracted.contains("TEST_ARGS"), extracted);
+        assertEquals("AAPL", ToolForge.extractTestArgs(replyWithFencedTestArgs).get("symbol"));
+        assertFalse(ToolForge.looksTruncated(replyWithFencedTestArgs, 120, 1400));
+
+        // Unclosed ```java fence (truncated mid-class) should still extract partial Java & flag truncation
+        String truncatedReply = """
+                ```
+                TEST_ARGS: {"symbol":"AAPL"}
+                ```
+
+                ```java
+                import com.ecco.tools.Tool;
+                public final class CutOffTool implements Tool {
+                    public String name() { return "cut_off";
+                """;
+        String partial = ToolForge.extractJavaSource(truncatedReply);
+        assertTrue(partial.contains("public final class CutOffTool implements Tool"), partial);
+        assertTrue(ToolForge.looksTruncated(truncatedReply, 600, 600));
+        assertTrue(ToolForge.looksTruncated(truncatedReply, 0, 1400));
+
+        // OllamaModelClient.withReplyBudget raises replyTokenBudget cleanly
+        com.ecco.model.OllamaModelClient client = new com.ecco.model.OllamaModelClient("http://localhost:11434");
+        assertEquals(ToolForge.FORGE_REPLY_TOKENS,
+                client.withReplyBudget(ToolForge.FORGE_REPLY_TOKENS).replyTokenBudget("mistral"));
+    }
 }

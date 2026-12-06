@@ -118,6 +118,17 @@ public class OllamaModelClient implements ModelClient {
     }
 
     @Override
+    public ModelClient withReplyBudget(int maxReplyTokens) {
+        if (maxReplyTokens <= 0) {
+            return this;
+        }
+        ModelInferenceOptions override = new ModelInferenceOptions(
+                null, null, null, null, null, null, null, null, maxReplyTokens);
+        return new OllamaModelClient(
+                baseUrl, httpClient, profileRegistry, hardwareProfile, userOverrides.withOverrides(override));
+    }
+
+    @Override
     public boolean isModelLoaded(String modelName) {
         if (modelName == null || modelName.isBlank()) {
             return true;
