@@ -1,4 +1,4 @@
-package com.ecco.piazza;
+package com.ecco.tools;
 
 import com.ecco.ChatCli;
 import com.ecco.CliConfig;
@@ -6,15 +6,11 @@ import com.ecco.context.ContextFileStore;
 import com.ecco.context.FileInspector;
 import com.ecco.model.CancellationToken;
 import com.ecco.model.ChatMessage;
-import com.ecco.model.ChatTurnResult;
 import com.ecco.model.ChatMetrics;
+import com.ecco.model.ChatTurnResult;
 import com.ecco.model.ModelClient;
 import com.ecco.model.ToolDefinition;
-import com.ecco.model.profile.ModelInferenceOptions;
 import com.ecco.storage.PlainTextSessionStore;
-import com.ecco.tools.SearchFilesTool;
-import com.ecco.tools.ToolRegistry;
-import com.ecco.tools.ToolRouter;
 import com.ecco.tools.plugin.PluginLoader;
 import com.ecco.tools.plugin.ToolPlugin.ToolPluginContext;
 import com.ecco.ui.ProgressVisualizer;
@@ -38,42 +34,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class PiazzaAndCompositionTest {
+class UnixPipeAndPluginRoutingTest {
 
     @TempDir
     Path tempDir;
 
     @Test
-    void piazzaManagesPatternsAndPlainTextSharedSpaces() throws IOException {
-        Piazza piazza = new Piazza(tempDir.resolve("piazza"));
-        Files.createDirectories(piazza.patternsDir());
-        Files.writeString(piazza.patternsDir().resolve("summarize.md"), "Summarize in 3 bullets.");
-
-        assertEquals(List.of("summarize"), piazza.listPatterns());
-        assertEquals("Summarize in 3 bullets.", piazza.loadPattern("summarize").orElseThrow());
-
-        Path board = piazza.postToSpace("sf-move", "joe", "Check January I-40 vs I-10 snow.");
-        piazza.postToSpace("sf-move", "ecco", "I-10 via Phoenix avoids 6,900 ft Flagstaff snow.");
-
-        assertEquals(List.of("sf-move"), piazza.listSpaces());
-        assertTrue(Files.exists(board));
-
-        String boardText = piazza.readSpaceBoard("sf-move", 2000);
-        assertTrue(boardText.contains("# Ecco Piazza Shared Space"));
-        assertTrue(boardText.contains("=== joe ("));
-        assertTrue(boardText.contains("I-10 via Phoenix avoids 6,900 ft Flagstaff snow."));
-    }
-
-    @Test
-    void runOneShotComposesPipedStdinWithPatternAndSharedSpaceCleanly() throws IOException {
+    void runOneShotComposesPipedStdinWithAskPromptCleanly() throws IOException {
         Path storageDir = tempDir.resolve("chats");
-        Path piazzaDir = tempDir.resolve("piazza");
-        Files.createDirectories(piazzaDir.resolve("patterns"));
-        Files.writeString(piazzaDir.resolve("patterns/summarize.md"), "PATTERN_SUMMARIZE_HEADER");
-
-        Piazza setupPiazza = new Piazza(piazzaDir);
-        setupPiazza.postToSpace("ops-team", "monitor", "Disk usage at 84% on node-2.");
-
         List<ChatMessage> capturedMessages = new ArrayList<>();
         ModelClient fakeModel = new SimpleStubModelClient(msgs -> {
             capturedMessages.addAll(msgs);
@@ -82,9 +50,6 @@ class PiazzaAndCompositionTest {
 
         CliConfig config = CliConfig.parseArgs(new String[]{
                 "--storage", storageDir.toString(),
-                "--piazza", piazzaDir.toString(),
-                "--space", "ops-team",
-                "--pattern", "summarize",
                 "--ask", "Highlight urgency",
                 "--no-autostart"
         });
@@ -112,31 +77,29 @@ class PiazzaAndCompositionTest {
         int exit = cli.runOneShot("ERROR 503 upstream timeout on /checkout", true, new PrintWriter(stderr, true));
         assertEquals(0, exit);
         assertEquals("3-bullet summary ready.", stdout.toString().trim());
-
-        // Verify system prompt received the shared Piazza board and user turn combined pattern + ask + piped stdin!
         assertEquals(2, capturedMessages.size());
-        assertTrue(capturedMessages.get(0).content().contains("Disk usage at 84% on node-2."));
         String userTurn = capturedMessages.get(1).content();
-        assertTrue(userTurn.contains("PATTERN_SUMMARIZE_HEADER"));
         assertTrue(userTurn.contains("Highlight urgency"));
         assertTrue(userTurn.contains("ERROR 503 upstream timeout on /checkout"));
     }
 
     @Test
-    void searchFilesToolAndPerPluginKeywordRoutingKeepSchemasTargeted() throws IOException {
+    void searchFilesToolAndPluginBundleSubfoldersRouteIndividuallyByKeyword() throws IOException {
         Path srcDir = tempDir.resolve("src");
         Files.createDirectories(srcDir);
-        Files.writeString(srcDir.resolve("App.java"), "public class App {\n  String greeting = \"Ciao Piazza\";\n}\n");
+        Files.writeString(srcDir.resolve("App.java"), "public class App {\n  String greeting = \"Hello Ecco\";\n}\n");
 
         SearchFilesTool searchTool = new SearchFilesTool(tempDir);
-        String hits = searchTool.execute(Map.of("query", "ciao piazza"));
+        String hits = searchTool.execute(Map.of("query", "hello ecco"));
         assertTrue(hits.contains("src/App.java:2:"));
-        assertTrue(hits.contains("Ciao Piazza"));
+        assertTrue(hits.contains("Hello Ecco"));
 
-        // Create two enabled plugins with distinct keywords and verify ToolRouter selects ONLY the matching one!
-        Path pluginsDir = tempDir.resolve("plugins");
-        Files.createDirectories(pluginsDir);
-        Files.writeString(pluginsDir.resolve("git-log.json"), """
+        // Organize plugins into bundle subfolders (./plugins/git/ and ./plugins/data/)
+        Path gitBundle = tempDir.resolve("plugins/git");
+        Path dataBundle = tempDir.resolve("plugins/data");
+        Files.createDirectories(gitBundle);
+        Files.createDirectories(dataBundle);
+        Files.writeString(gitBundle.resolve("git-log.json"), """
                 {
                   "name": "git_recent",
                   "description": "Show recent commits",
@@ -145,7 +108,7 @@ class PiazzaAndCompositionTest {
                   "commandTemplate": "echo ok"
                 }
                 """);
-        Files.writeString(pluginsDir.resolve("sqlite-stats.json"), """
+        Files.writeString(dataBundle.resolve("sqlite-stats.json"), """
                 {
                   "name": "sqlite_tables",
                   "description": "List sqlite tables",
@@ -157,7 +120,7 @@ class PiazzaAndCompositionTest {
 
         ToolRegistry registry = new ToolRegistry();
         new PluginLoader().loadAll(
-                pluginsDir,
+                tempDir.resolve("plugins"),
                 new ToolPluginContext(tempDir, tempDir, new FileInspector(), new ContextFileStore(tempDir)),
                 registry);
 

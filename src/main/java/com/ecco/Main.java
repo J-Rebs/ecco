@@ -22,7 +22,6 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.List;
 
 /**
  * Entry point for the Ecco command-line chatbot.
@@ -79,7 +78,7 @@ public final class Main {
             FileInspector fileInspector = new FileInspector();
             ToolRegistry toolRegistry = ChatCli.defaultToolRegistry(fileInspector, contextStore);
             LoadReport pluginReport = new PluginLoader().loadAll(
-                    List.of(config.pluginsDir(), config.piazzaDir().resolve("plugins")),
+                    config.pluginsDir(),
                     new ToolPluginContext(
                             Path.of("").toAbsolutePath().normalize(),
                             storageDir,

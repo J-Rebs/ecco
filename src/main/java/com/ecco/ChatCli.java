@@ -17,7 +17,6 @@ import com.ecco.model.ModelClient;
 import com.ecco.model.ModelClient.PullProgress;
 import com.ecco.model.ToolCall;
 import com.ecco.model.ToolDefinition;
-import com.ecco.piazza.Piazza;
 import com.ecco.runtime.LocalRuntime;
 import com.ecco.storage.PlainTextSessionStore;
 import com.ecco.tools.FetchUrlTool;
@@ -77,7 +76,6 @@ public class ChatCli {
     private final PlainTextSessionStore store;
     private final ContextFileStore contextStore;
     private final FileInspector fileInspector;
-    private final Piazza piazza;
     private final LocalMemoryIndex memoryIndex;
     private final ToolRegistry toolRegistry;
     private final ToolRouter toolRouter = new ToolRouter();
@@ -96,9 +94,6 @@ public class ChatCli {
     private final ScrollingContextManager scrollingContext = new ScrollingContextManager();
     private final Map<String, FileSnapshot> attachedFiles = new LinkedHashMap<>();
     private final Map<String, String> loadedContexts = new LinkedHashMap<>();
-    private String activePiazzaSpace = null;
-    private String activePiazzaBoardText = "";
-    private String lastAssistantReply = "";
     private final AtomicReference<CancellationToken> activeRequest = new AtomicReference<>();
 
     public ChatCli(
@@ -150,7 +145,6 @@ public class ChatCli {
         this.store = Objects.requireNonNull(store, "store must not be null");
         this.contextStore = Objects.requireNonNull(contextStore, "contextStore must not be null");
         this.fileInspector = Objects.requireNonNull(fileInspector, "fileInspector must not be null");
-        this.piazza = new Piazza(config.piazzaDir());
         this.memoryIndex = new LocalMemoryIndex(store, contextStore);
         this.toolRegistry = Objects.requireNonNull(toolRegistry, "toolRegistry must not be null");
         this.visualizer = Objects.requireNonNull(visualizer, "visualizer must not be null");
@@ -223,10 +217,7 @@ public class ChatCli {
             initializeWorkspaceContext();
             startNewSession();
             attachInitialFiles();
-            if (config.initialSpace() != null && !config.initialSpace().isBlank()) {
-                joinPiazzaSpace(config.initialSpace().trim());
-            }
-            out.println("Type a message to chat, `/file <path>` to examine files, `/piazza` to collaborate, Ctrl+C to stop a reply, or `/help` for commands.");
+            out.println("Type a message to chat, `/file <path>` to examine files, Ctrl+C to stop a reply, or `/help` for commands.");
             out.flush();
 
             boolean running = true;
@@ -261,7 +252,7 @@ public class ChatCli {
     }
 
     /**
-     * Executes a single Unix-pipe / one-shot request ({@code --ask} and/or {@code --pattern})
+     * Executes a single Unix-pipe / one-shot request ({@code -a} / {@code --ask})
      * and writes clean plain-text output to {@code out} so Ecco composes cleanly in shell pipelines.
      *
      * @return process exit code ({@code 0} on success, {@code 1} on error)
@@ -272,42 +263,23 @@ public class ChatCli {
                 return 1;
             }
             attachInitialFilesQuiet(statusErr);
-            if (config.initialSpace() != null && !config.initialSpace().isBlank()) {
-                syncPiazzaSpaceSilently(config.initialSpace().trim());
-            }
-
-            String patternContent = "";
-            if (config.patternName() != null && !config.patternName().isBlank()) {
-                Optional<String> loaded = piazza.loadPattern(config.patternName());
-                if (loaded.isEmpty()) {
-                    statusErr.println("[error] Piazza pattern not found: '" + config.patternName()
-                            + "' in " + piazza.patternsDir());
-                    List<String> available = piazza.listPatterns();
-                    if (!available.isEmpty()) {
-                        statusErr.println("Available patterns: " + String.join(", ", available));
-                    }
-                    statusErr.flush();
-                    return 1;
-                }
-                patternContent = loaded.get();
-            }
 
             String askText = config.oneShotAsk() == null ? "" : config.oneShotAsk().trim();
             String piped = pipedStdin == null ? "" : pipedStdin.strip();
-            if (askText.isEmpty() && piped.isEmpty() && patternContent.isEmpty() && attachedFiles.isEmpty()) {
-                statusErr.println("[error] Nothing to process: pass `--ask \"...\"`, `--pattern <name>`, or pipe stdin.");
+            if (askText.isEmpty() && piped.isEmpty() && attachedFiles.isEmpty()) {
+                statusErr.println("[error] Nothing to process: pass `--ask \"...\"` or pipe stdin.");
                 statusErr.flush();
                 return 1;
             }
 
             StringBuilder userPayload = new StringBuilder();
-            if (!patternContent.isEmpty()) {
-                userPayload.append(patternContent).append("\n\n");
-            }
             if (!askText.isEmpty()) {
-                userPayload.append(askText).append("\n\n");
+                userPayload.append(askText);
             }
             if (!piped.isEmpty()) {
+                if (!userPayload.isEmpty()) {
+                    userPayload.append("\n\n");
+                }
                 userPayload.append("--- INPUT ---\n").append(piped);
             }
             String promptText = userPayload.toString().strip();
@@ -394,16 +366,6 @@ public class ChatCli {
         }
         if (!attachedFiles.isEmpty()) {
             refreshPinnedContext();
-        }
-    }
-
-    private void syncPiazzaSpaceSilently(String spaceName) {
-        try {
-            activePiazzaSpace = spaceName;
-            activePiazzaBoardText = piazza.readSpaceBoard(spaceName, maxContextChars() / 2);
-            refreshPinnedContext();
-        } catch (IOException | IllegalArgumentException ignored) {
-            // Non-fatal in one-shot mode.
         }
     }
 
@@ -529,10 +491,6 @@ public class ChatCli {
     }
 
     private void handleUserMessage(String userInput) {
-        if (activePiazzaSpace != null) {
-            // Live filesystem bus: pick up any notes appended to board.txt by external scripts/terminals!
-            syncPiazzaSpaceSilently(activePiazzaSpace);
-        }
         ChatMessage userMessage = ChatMessage.of(Role.USER, userInput);
         memory.add(userMessage);
         foldEvictedIntoScrollingSummary();
@@ -663,7 +621,6 @@ public class ChatCli {
             }
 
             if (!finalReply.isBlank()) {
-                lastAssistantReply = finalReply;
                 ChatMessage assistantMessage = ChatMessage.of(Role.ASSISTANT, finalReply);
                 memory.add(assistantMessage);
                 foldEvictedIntoScrollingSummary();
@@ -1017,9 +974,6 @@ public class ChatCli {
             case "/index" -> handleIndexCommand(argument);
             case "/tools" -> handleToolsCommand(argument);
             case "/plugins" -> handlePluginsCommand(argument);
-            case "/piazza" -> handlePiazzaCommand(argument);
-            case "/post" -> handlePiazzaCommand("post " + argument);
-            case "/pattern", "/patterns" -> handlePatternCommand(argument);
             case "/stream" -> handleStreamCommand(argument);
             case "/file", "/read" -> handleFileCommand(argument);
             case "/files" -> listAttachedFiles();
@@ -1293,15 +1247,14 @@ public class ChatCli {
             case "reload" -> {
                 toolRegistry.removePluginEntries();
                 LoadReport report = new PluginLoader().loadAll(
-                        List.of(config.pluginsDir(), piazza.pluginsDir()),
+                        config.pluginsDir(),
                         new ToolPluginContext(
                                 Path.of("").toAbsolutePath().normalize(),
                                 store.storageDir(),
                                 fileInspector,
                                 contextStore),
                         toolRegistry);
-                out.println("Reloaded " + report.loadedCount() + " plugin tool(s) from "
-                        + config.pluginsDir() + " and " + piazza.pluginsDir());
+                out.println("Reloaded " + report.loadedCount() + " plugin tool(s) from " + config.pluginsDir());
                 for (String w : report.warnings()) {
                     out.println("  [warn] " + w);
                 }
@@ -1615,129 +1568,10 @@ public class ChatCli {
         }
     }
 
-    private void handlePiazzaCommand(String argument) throws IOException {
-        String[] parts = argument.isEmpty() ? new String[]{"status"} : argument.split("\\s+", 2);
-        String sub = parts[0].toLowerCase(Locale.US);
-        String rest = parts.length > 1 ? parts[1].trim() : "";
-
-        switch (sub) {
-            case "status", "list" -> {
-                out.println("Piazza root : " + piazza.rootDir());
-                out.println("Active space: " + (activePiazzaSpace == null
-                        ? "(none — join with `/piazza join <space>`)"
-                        : activePiazzaSpace + " (" + piazza.spacesDir().resolve(activePiazzaSpace).resolve(Piazza.BOARD_FILE) + ")"));
-                List<String> spaces = piazza.listSpaces();
-                out.println("Spaces      : " + (spaces.isEmpty() ? "(none yet)" : String.join(", ", spaces)));
-                List<String> patterns = piazza.listPatterns();
-                out.println("Patterns    : " + (patterns.isEmpty()
-                        ? "(none — drop `.md` lenses into " + piazza.patternsDir() + ")"
-                        : String.join(", ", patterns)));
-            }
-            case "join", "space" -> {
-                if (rest.isEmpty()) {
-                    out.println("Usage: /piazza join <space-name>");
-                    return;
-                }
-                joinPiazzaSpace(rest);
-            }
-            case "post" -> {
-                if (activePiazzaSpace == null) {
-                    out.println("Join a Piazza space first: `/piazza join <space-name>`");
-                    return;
-                }
-                if (rest.isEmpty()) {
-                    out.println("Usage: /piazza post <note>  (or `/post <note>`)");
-                    return;
-                }
-                Path board = piazza.postToSpace(activePiazzaSpace, "user", rest);
-                syncPiazzaSpaceSilently(activePiazzaSpace);
-                out.println("Posted note to Piazza space '" + activePiazzaSpace + "' (" + board + ").");
-            }
-            case "save" -> {
-                if (activePiazzaSpace == null) {
-                    out.println("Join a Piazza space first: `/piazza join <space-name>`");
-                    return;
-                }
-                if (lastAssistantReply.isBlank()) {
-                    out.println("No assistant reply to save yet.");
-                    return;
-                }
-                Path board = piazza.postToSpace(activePiazzaSpace, "ecco (" + ProgressVisualizer.shortModelName(currentModel) + ")", lastAssistantReply);
-                syncPiazzaSpaceSilently(activePiazzaSpace);
-                out.println("Saved Ecco's last reply to Piazza space '" + activePiazzaSpace + "' (" + board + ").");
-            }
-            case "leave" -> {
-                if (activePiazzaSpace == null) {
-                    out.println("Not currently in a Piazza space.");
-                    return;
-                }
-                String left = activePiazzaSpace;
-                activePiazzaSpace = null;
-                activePiazzaBoardText = "";
-                refreshPinnedContext();
-                out.println("Left Piazza space '" + left + "' (board.txt remains saved on disk).");
-            }
-            default -> out.println("""
-                    Piazza — Shared plain-text town square (`./piazza/`):
-                      /piazza                  Show spaces, reusable patterns, & active space
-                      /piazza join <space>     Create/join shared `./piazza/spaces/<space>/board.txt`
-                      /piazza post <note>      Append a plain-text note to the shared board (alias: `/post`)
-                      /piazza save             Post Ecco's latest reply to the shared board
-                      /piazza leave            Detach the active space from session memory""");
-        }
-    }
-
-    private void joinPiazzaSpace(String spaceName) {
-        try {
-            Path board = piazza.ensureSpace(spaceName);
-            activePiazzaSpace = spaceName.trim();
-            activePiazzaBoardText = piazza.readSpaceBoard(activePiazzaSpace, maxContextChars() / 2);
-            refreshPinnedContext();
-            out.println("Joined Piazza space '" + activePiazzaSpace + "' -> " + board);
-        } catch (IOException | IllegalArgumentException e) {
-            out.println("[error] Could not join Piazza space: " + e.getMessage());
-        }
-    }
-
-    private void handlePatternCommand(String argument) throws IOException {
-        if (argument.isEmpty() || argument.equalsIgnoreCase("list")) {
-            List<String> patterns = piazza.listPatterns();
-            if (patterns.isEmpty()) {
-                out.println("No patterns found in " + piazza.patternsDir());
-            } else {
-                out.println("Available Piazza patterns in " + piazza.patternsDir() + ":");
-                for (String p : patterns) {
-                    out.println("  - " + p + "  (run `/pattern " + p + " <text>` or `cat file | ./ecco --pattern " + p + "`)");
-                }
-            }
-            return;
-        }
-        String[] parts = argument.split("\\s+", 2);
-        String name = parts[0].trim();
-        String input = parts.length > 1 ? parts[1].trim() : "";
-        Optional<String> pattern = piazza.loadPattern(name);
-        if (pattern.isEmpty()) {
-            out.println("Unknown pattern '" + name + "' (run `/pattern` to list patterns in " + piazza.patternsDir() + ")");
-            return;
-        }
-        if (input.isEmpty() && attachedFiles.isEmpty()) {
-            out.println("Usage: `/pattern " + name + " <text or question>` (or attach a file first with `/file <path>`).");
-            return;
-        }
-        String combined = input.isEmpty()
-                ? pattern.get() + "\n\nApply this pattern to the attached local file(s)."
-                : pattern.get() + "\n\n--- INPUT ---\n" + input;
-        handleUserMessage(combined);
-    }
-
     private void refreshPinnedContext() {
         StringBuilder sb = new StringBuilder();
         if (!scrollingContext.isEmpty()) {
             sb.append(scrollingContext.renderSection()).append("\n\n");
-        }
-        if (activePiazzaSpace != null && !activePiazzaBoardText.isBlank()) {
-            sb.append("## Active Piazza Shared Space (").append(activePiazzaSpace).append(")\n")
-                    .append(activePiazzaBoardText).append("\n\n");
         }
         if (!loadedContexts.isEmpty()) {
             sb.append("## Loaded Context Files\n");
@@ -1866,8 +1700,6 @@ public class ChatCli {
                   /recall <keywords>         Search past sessions & context files via local BM25
                   /tools [smart|all|off]     Show tools, scope limits, & set intent routing mode
                   /plugins [reload|...]      List, hot-reload, or enable/disable ./plugins/*.json tools
-                  /piazza [join|post|save]   Collaborate via shared plain-text spaces (`./piazza/spaces/`)
-                  /pattern [name] [input]    List or apply reusable Piazza `.md` patterns (`./piazza/patterns/`)
                   /stream [on|off]           Toggle formatted block replies (default) vs raw token streaming
                   /file <path> [a-b] [q]     Inspect a file/dir (optional line range & question; alias: /read)
                   /files                     List files currently attached to context

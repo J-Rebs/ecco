@@ -40,7 +40,7 @@ public final class ToolRouter {
     }
 
     private static final Pattern FILE_PATH_HINT = Pattern.compile(
-            "(?i)(?:^|\\s)(?:\\./|~/|/users/|src/|docs/|plugins/|piazza/|pom\\.xml|readme\\.md"
+            "(?i)(?:^|\\s)(?:\\./|~/|/users/|src/|docs/|plugins/|pom\\.xml|readme\\.md"
                     + "|[a-z0-9_-]+\\.(?:java|py|js|ts|go|rs|md|json|yaml|yml|xml|txt|sh))(?:\\s|$|[?:,.)])");
 
     private static final Pattern URL_HINT = Pattern.compile("(?i)https?://\\S+|\\bwww\\.\\S+");

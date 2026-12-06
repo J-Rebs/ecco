@@ -2,16 +2,15 @@
 
 A concise log of architectural changes and local-inference experiments as Ecco evolves.
 
-## 2026-12-05 — 100%-Local 3-Tier Context, Permissioned Tools, Automatic Think Relay, & Progress Visualizer
+## 2026-12-06 — Grug Simplification: Trimming Premature Abstraction, Keeping Sharp Tools & Unix Pipes
 
-### The Piazza (`./piazza/`), Unix Pipe Composition (`--ask` / `--pattern`), & Per-Plugin Routing
-- **Added `Piazza` (`com.ecco.piazza.Piazza`) — Plain-Text Town Square for Multi-Tool / Human / Script Collaboration**:
-  - `./piazza/patterns/*.md` (`summarize`, `review_code`, `extract_facts` — inspired by and attributed to Daniel Miessler's open-source [Fabric](https://github.com/danielmiessler/fabric)): reusable plain-Markdown lenses usable via Unix pipes (`git diff | ./ecco --pattern review_code`) or interactively (`/pattern <name> ...`).
-  - `./piazza/spaces/<name>/board.txt` (`/piazza join|post|save|leave` and `--space <name>`): Linux-friendly plain-text project worktables (`# Key: Value` header + timestamped blocks). Re-synced automatically before each chat turn so external scripts, cron jobs, or a second terminal appending to `board.txt` show up live inside Ecco.
-  - `-a` / `--ask` + piped `stdin` (`ChatCli.runOneShot`): routes status logs to `stderr` and writes clean plain text to `stdout` so Ecco composes cleanly inside standard Unix shell pipelines.
-- **Per-plugin `"keywords"` routing (`JsonCommandTool` + `ToolRouter`) & `search_files` stdlib grep**:
-  - Plugins in `./plugins/*.json` and `./piazza/plugins/*.json` now declare `"keywords"` and route individually on matching turns instead of pulling in all `SYSTEM` tools at once—keeping 3B schemas tiny even with dozens of plugins installed.
-  - Added pure-Java `SearchFilesTool` (`search_files`) to complete the read-only `WORKSPACE` stdlib (`index_project`, `list_files`, `search_files`, `read_file`).
+- **Removed `Piazza` (`./piazza/`, `/piazza`, `/pattern`, `--space`) and kept pure `ecco` primitives**:
+  - Kept **`-a` / `--ask` + piped `stdin`** (`ChatCli.runOneShot` with clean `stdout` for Unix pipelines), **`search_files`** (`SearchFilesTool` pure-Java workspace grep), and **per-plugin `"keywords"` routing + `./plugins/<bundle>/*.json` subfolder bundles** (`PluginLoader` + `ToolRouter`).
+- **`[Blog Topic]` Overcomplicating for the Sake of It (Why AI Coding Makes Premature Abstraction dangerously cheap)**:
+  - *What happened:* Because AI can generate 400 lines of clean Java in 30 seconds, it was effortless to invent a whole meta-framework (`Piazza` town squares, shared spaces, pattern files, `gusti` flavors, `andare` workflow DSLs) before we actually needed any of it.
+  - *Lesson ("Zero-Cost Code != Zero-Cost Complexity"):* AI drops the cost of *writing* abstractions near zero, which multiplies the temptation to build castles in the air. Every new noun (`space`, `pattern`, `flavor`, `tappa`) still taxes the *human's* mental model. Stepping back and deleting 250 lines—realizing all we actually needed was **better tools, subfolder bundles on disk, `<1 ms` keyword routing, and `-a` Unix pipes**—kept Ecco legible and Grug-simple.
+
+## 2026-12-05 — 100%-Local 3-Tier Context, Permissioned Tools, Automatic Think Relay, & Progress Visualizer
 
 ### OSRM + Open-Meteo Route/Corridor Planner (`route_weather`) & Smarter Fetch/News Tools
 - **Eliminated 3B spatial/direction hallucinations with `RouteWeatherTool` (`route_weather`, `ToolCategory.NAVIGATION`)**:

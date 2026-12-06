@@ -59,7 +59,6 @@ target/
 *.ear
 hs_err_pid*
 
-# Local chat storage & personal Piazza shared spaces
+# Local chat storage (default folder)
 ecco-chats/
-piazza/spaces/
 

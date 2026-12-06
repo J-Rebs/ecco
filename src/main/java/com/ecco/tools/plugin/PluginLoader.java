@@ -71,12 +71,13 @@ public final class PluginLoader {
                 if (!seenDirs.add(dir) || !Files.isDirectory(dir)) {
                     continue;
                 }
+                // Scan both top-level ./plugins/*.json and bundle subfolders ./plugins/<bundle>/*.json
                 List<Path> jsonFiles;
-                try (Stream<Path> stream = Files.list(dir)) {
+                try (Stream<Path> stream = Files.walk(dir, 2)) {
                     jsonFiles = stream
                             .filter(Files::isRegularFile)
                             .filter(p -> p.getFileName().toString().endsWith(".json"))
-                            .sorted(Comparator.comparing(p -> p.getFileName().toString()))
+                            .sorted(Comparator.comparing(Path::toString))
                             .toList();
                 } catch (IOException e) {
                     warnings.add("Could not list plugins dir '" + dir + "': " + e.getMessage());
@@ -86,10 +87,11 @@ public final class PluginLoader {
                 for (Path file : jsonFiles) {
                     try {
                         JsonCommandTool tool = parseJsonPlugin(file, context.workspaceDir());
+                        String relLabel = dir.relativize(file).toString().replace('\\', '/');
                         registry.register(
                                 tool,
                                 tool.enabledByDefault(),
-                                "plugin:" + file.getFileName());
+                                "plugin:" + relLabel);
                         count++;
                     } catch (IOException | RuntimeException e) {
                         warnings.add("Skipped invalid plugin '" + file.getFileName() + "': " + e.getMessage());
