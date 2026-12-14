@@ -133,6 +133,20 @@ func runAllTests() throws {
     passed += 1
     print("[PASS] test_chat_client_sse_and_think_strip")
 
+    // 7. Curated model catalog (LFM and Ministral only, no Qwen)
+    try check(ModelCatalog.presets.count == 3, "Expected 3 curated model presets")
+    for preset in ModelCatalog.presets {
+        let lowerFile = preset.fileName.lowercased()
+        let lowerURL = preset.downloadURL.absoluteString.lowercased()
+        try check(preset.recommendedFor8GB, "\(preset.id) must be 8 GB compatible")
+        try check(!lowerFile.contains("qwen") && !lowerURL.contains("qwen"), "\(preset.id) must not reference Qwen")
+        try check(lowerFile.contains("lfm") || lowerFile.contains("ministral"), "\(preset.id) must use LFM or Ministral")
+    }
+    try check(ModelCatalog.preset(for: "balanced").fileName == "LFM2-2.6B-Q4_K_M.gguf", "Balanced preset uses LFM2-2.6B")
+    try check(ModelCatalog.preset(for: "capable").fileName == "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf", "Capable preset uses Ministral-3-3B")
+    passed += 1
+    print("[PASS] test_model_catalog_lfm_and_ministral_only")
+
     print("ALL \(passed) TESTS PASSED")
 }
 

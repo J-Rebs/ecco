@@ -10,7 +10,7 @@
 ---
 
 ## 2. Constraints & Design Principles (8 GB M-Series)
-- **Single-model Metal footprint (~0.7 GB – 3.0 GB GGUF):** Never swap multiple large models or load >4B parameters into 8 GB RAM alongside macOS apps. Default context is `4096` tokens (`-ngl 99` full Metal GPU offload).
+- **Single-model Metal footprint (~0.7 GB – 2.0 GB GGUF):** Never swap multiple large models or load >4B parameters into 8 GB RAM alongside macOS apps. Default context is `4096` tokens (`-ngl 99` full Metal GPU offload).
 - **No external daemon prerequisites:** Bundle the official Apple Silicon `llama.cpp` `llama-server` binary + Metal libraries inside `Ecco.app/Contents/Resources/runtime/`. On first launch, Ecco downloads the user's chosen GGUF model once directly into `~/Library/Application Support/Ecco/models/`.
 - **Graceful daily-life defaults over geek knobs:** Replace `--num-ctx`, `--think-model`, and CLI flags with **Home City**, **Household & Dietary Notes**, and plain-English model speed/quality cards.
 
@@ -20,9 +20,9 @@
 
 | Tier | Display Name | Model ID / File | Size | Best For |
 | :--- | :--- | :--- | :--- | :--- |
-| `fast` | **Fast & Light** | `LFM2.5-1.2B-Instruct-Q4_K_M.gguf` (`LiquidAI/LFM2.5-1.2B-Instruct-GGUF`) | ~730 MB | Quick answers, smallest download, snappy replies |
-| `balanced` *(default)* | **Balanced (Recommended)** | `qwen2.5-3b-instruct-q4_k_m.gguf` (`Qwen/Qwen2.5-3B-Instruct-GGUF`) | ~2.1 GB | Weekly meal planning, clear summaries, reliable tone |
-| `capable` | **Extra Capable** | `Ministral-3-3B-Instruct-2512-Q4_K_M.gguf` (`mistralai/Ministral-3-3B-Instruct-2512-GGUF`) | ~2.9 GB | Deeper document analysis & longer writing tasks |
+| `fast` | **Fast & Light** | `LFM2.5-1.2B-Instruct-Q4_K_M.gguf` (`LiquidAI/LFM2.5-1.2B-Instruct-GGUF`) | ~700 MB | Quick answers, smallest download, snappy replies |
+| `balanced` *(default)* | **Balanced (Recommended)** | `LFM2-2.6B-Q4_K_M.gguf` (`LiquidAI/LFM2-2.6B-GGUF`) | ~1.5 GB | Fast everyday meal planning, weather, and clear summaries |
+| `capable` | **Extra Capable** | `Ministral-3-3B-Instruct-2512-Q4_K_M.gguf` (`mistralai/Ministral-3-3B-Instruct-2512-GGUF`) | ~2.0 GB | Deeper document analysis & longer writing tasks |
 
 Users can also select an existing local `.gguf` file on disk in Settings or Setup.
 

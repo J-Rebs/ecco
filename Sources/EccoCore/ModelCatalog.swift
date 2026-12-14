@@ -32,8 +32,8 @@ public enum ModelCatalog {
         ModelPreset(
             id: "fast",
             displayName: "Fast & Light",
-            subtitle: "Smallest download and instant replies for quick questions",
-            sizeLabel: "~730 MB",
+            subtitle: "Smallest download and instant replies for quick questions (LFM 2.5 1.2B)",
+            sizeLabel: "~700 MB",
             fileName: "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
             downloadURL: URL(string: "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf")!,
             recommendedFor8GB: true
@@ -41,17 +41,17 @@ public enum ModelCatalog {
         ModelPreset(
             id: "balanced",
             displayName: "Balanced (Recommended)",
-            subtitle: "Best everyday mix for meal planning, summaries, and helpful replies",
-            sizeLabel: "~2.1 GB",
-            fileName: "qwen2.5-3b-instruct-q4_k_m.gguf",
-            downloadURL: URL(string: "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf")!,
+            subtitle: "Fast, helpful everyday assistant for meal planning, weather, and summaries (LFM 2 2.6B)",
+            sizeLabel: "~1.5 GB",
+            fileName: "LFM2-2.6B-Q4_K_M.gguf",
+            downloadURL: URL(string: "https://huggingface.co/LiquidAI/LFM2-2.6B-GGUF/resolve/main/LFM2-2.6B-Q4_K_M.gguf")!,
             recommendedFor8GB: true
         ),
         ModelPreset(
             id: "capable",
             displayName: "Extra Capable",
-            subtitle: "Stronger writing and document comprehension on 8 GB+ Macs",
-            sizeLabel: "~2.9 GB",
+            subtitle: "Strongest writing and document comprehension on 8 GB+ Macs (Ministral 3 3B)",
+            sizeLabel: "~2.0 GB",
             fileName: "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
             downloadURL: URL(string: "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF/resolve/main/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf")!,
             recommendedFor8GB: true

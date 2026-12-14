@@ -11,7 +11,7 @@ A warm, private, everyday AI assistant built natively for **Apple Silicon Macs**
 ## Install (No Terminal Required)
 1. Download **`Ecco-macOS-arm64.dmg`** from GitHub Releases.
 2. Open the disk image and drag **Ecco** into **Applications**.
-3. On first launch, pick **Balanced (Recommended, ~2.1 GB)** or **Fast & Light (~730 MB)** and click **Download & Start**.
+3. On first launch, pick **Balanced (Recommended, ~1.5 GB)**, **Extra Capable (~2.0 GB)**, or **Fast & Light (~700 MB)** (LiquidAI LFM & Mistral Ministral) and click **Download & Start**.
 
 ### Homebrew Cask (Optional)
 A ready-to-publish cask template lives in [Casks/ecco.rb](Casks/ecco.rb) (`app "Ecco.app"`).
