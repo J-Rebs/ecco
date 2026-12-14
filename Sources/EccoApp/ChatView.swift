@@ -5,32 +5,68 @@ import UniformTypeIdentifiers
 
 struct ChatView: View {
     @ObservedObject var viewModel: AppViewModel
+    @Environment(\.eccoTheme) private var theme
     @State private var isDropTargeted: Bool = false
+    @FocusState private var isComposerFocused: Bool
 
     private var messages: [ChatMessage] {
         viewModel.activeConversation?.messages ?? []
     }
 
+    private var headerTitle: String {
+        if messages.isEmpty {
+            return "Ecco Companion"
+        }
+        let title = viewModel.activeConversation?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return title.isEmpty ? "Ecco Companion" : title
+    }
+
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
+                headerBar
+                AzulejoTileBorder()
+
                 if let err = viewModel.bannerError {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
+                            .foregroundColor(theme.error)
                         Text(err)
-                            .font(.callout)
+                            .font(EccoTypography.bodySm)
+                            .foregroundColor(theme.onErrorContainer)
                             .lineLimit(2)
                         Spacer()
                         Button("Dismiss") {
                             viewModel.bannerError = nil
                         }
                         .buttonStyle(.borderless)
-                        .font(.callout)
+                        .font(EccoTypography.bodySm.weight(.semibold))
+                        .foregroundColor(theme.onErrorContainer)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Color.orange.opacity(0.12))
+                    .padding(.horizontal, EccoSpacing.pageMargin)
+                    .padding(.vertical, 9)
+                    .background(theme.errorContainer)
+                }
+
+                if let notice = viewModel.bannerNotice {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundColor(theme.tertiary)
+                        Text(notice)
+                            .font(EccoTypography.bodySm)
+                            .foregroundColor(theme.onTertiaryContainer)
+                            .lineLimit(2)
+                        Spacer()
+                        Button("Dismiss") {
+                            viewModel.bannerNotice = nil
+                        }
+                        .buttonStyle(.borderless)
+                        .font(EccoTypography.bodySm.weight(.semibold))
+                        .foregroundColor(theme.onTertiaryContainer)
+                    }
+                    .padding(.horizontal, EccoSpacing.pageMargin)
+                    .padding(.vertical, 9)
+                    .background(theme.tertiaryContainer)
                 }
 
                 if messages.isEmpty {
@@ -47,11 +83,12 @@ struct ChatView: View {
                                     .id(msg.id)
                                 }
                             }
-                            .padding(.horizontal, 22)
+                            .padding(.horizontal, EccoSpacing.pageMargin)
                             .padding(.vertical, 18)
                             .frame(maxWidth: 820)
                             .frame(maxWidth: .infinity)
                         }
+                        .background(theme.surface)
                         .onChange(of: messages.count) { _ in
                             if let lastID = messages.last?.id {
                                 withAnimation(.easeOut(duration: 0.2)) {
@@ -67,22 +104,28 @@ struct ChatView: View {
                     }
                 }
 
-                Divider()
+                Rectangle()
+                    .fill(theme.outlineVariant)
+                    .frame(height: 1)
+
                 composerBar
+                    .background(theme.surface)
             }
+            .background(theme.surface)
 
             if isDropTargeted {
-                RoundedRectangle(cornerRadius: 16)
+                RoundedRectangle(cornerRadius: EccoRadius.lg)
                     .strokeBorder(style: StrokeStyle(lineWidth: 2.5, dash: [8]))
-                    .foregroundColor(.accentColor)
-                    .background(Color.accentColor.opacity(0.08).cornerRadius(16))
+                    .foregroundColor(theme.primary)
+                    .background(theme.surfaceContainerLowest.opacity(0.94).cornerRadius(EccoRadius.lg))
                     .overlay(
-                        VStack(spacing: 10) {
+                        VStack(spacing: 12) {
                             Image(systemName: "doc.badge.plus")
                                 .font(.system(size: 42))
-                                .foregroundColor(.accentColor)
+                                .foregroundColor(theme.primary)
                             Text("Drop a PDF or document for Ecco to read")
-                                .font(.title3.weight(.semibold))
+                                .font(EccoTypography.headlineMd)
+                                .foregroundColor(theme.onSurface)
                         }
                     )
                     .padding(14)
@@ -93,16 +136,44 @@ struct ChatView: View {
         }
     }
 
+    private var headerBar: some View {
+        HStack(spacing: 12) {
+            Text(headerTitle)
+                .font(EccoTypography.titleMd)
+                .foregroundColor(theme.onSurface)
+                .lineLimit(1)
+
+            Spacer(minLength: 12)
+
+            AzulejoPrivacyPill(text: "Private · On This Mac")
+
+            Text(viewModel.activeModelDisplayName)
+                .font(EccoTypography.labelMd)
+                .foregroundColor(theme.onSurfaceVariant)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(theme.surfaceContainer)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(theme.outlineVariant, lineWidth: 1)
+                )
+        }
+        .padding(.horizontal, EccoSpacing.pageMargin)
+        .padding(.vertical, 12)
+        .background(theme.surface)
+    }
+
     private var composerBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if !viewModel.runtimeStatusText.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView()
                         .scaleEffect(0.65)
                         .frame(width: 14, height: 14)
                     Text(viewModel.runtimeStatusText)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                        .font(EccoTypography.bodySm)
+                        .foregroundColor(theme.onSurfaceVariant)
                 }
             }
 
@@ -112,26 +183,31 @@ struct ChatView: View {
                         ForEach(viewModel.pendingDocuments) { doc in
                             HStack(spacing: 6) {
                                 Image(systemName: "doc.text.fill")
-                                    .foregroundColor(.accentColor)
+                                    .foregroundColor(theme.primary)
                                 Text(doc.fileName)
-                                    .font(.callout.weight(.medium))
+                                    .font(EccoTypography.bodySm.weight(.medium))
+                                    .foregroundColor(theme.onSurface)
                                 if let pages = doc.pageCount {
                                     Text("(\(pages)p)")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .font(EccoTypography.labelMd)
+                                        .foregroundColor(theme.onSurfaceVariant)
                                 }
                                 Button {
                                     viewModel.removePendingDocument(id: doc.id)
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(theme.outline)
                                 }
                                 .buttonStyle(.plain)
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(Color.accentColor.opacity(0.1))
-                            .cornerRadius(8)
+                            .background(theme.surfaceContainer)
+                            .cornerRadius(EccoRadius.regular)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: EccoRadius.regular)
+                                    .stroke(theme.outlineVariant, lineWidth: 1)
+                            )
                         }
                     }
                 }
@@ -141,25 +217,26 @@ struct ChatView: View {
                 Button {
                     viewModel.pickDocuments()
                 } label: {
-                    Image(systemName: "paperclip")
-                        .font(.title3)
-                        .frame(width: 32, height: 32)
+                    Label("Attach File", systemImage: "paperclip")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(AzulejoSecondaryButtonStyle(compact: true))
                 .help("Attach a PDF or document")
 
                 TextField("Ask Ecco anything, or drop a file...", text: $viewModel.draftText, axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(.body)
+                    .font(EccoTypography.bodyMd)
+                    .foregroundColor(theme.onSurface)
                     .lineLimit(1...6)
+                    .focused($isComposerFocused)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .cornerRadius(10)
+                    .background(theme.surfaceContainerLowest)
+                    .cornerRadius(EccoRadius.md)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: EccoRadius.md)
+                            .stroke(isComposerFocused ? theme.primary : theme.outlineVariant, lineWidth: isComposerFocused ? 1.5 : 1)
                     )
+                    .animation(EccoMotion.stateChange, value: isComposerFocused)
                     .onSubmit {
                         viewModel.sendCurrentMessage()
                     }
@@ -169,19 +246,15 @@ struct ChatView: View {
                         viewModel.stopGenerating()
                     } label: {
                         Label("Stop", systemImage: "stop.circle.fill")
-                            .font(.callout.weight(.semibold))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .controlSize(.large)
+                    .buttonStyle(AzulejoDestructiveButtonStyle(compact: true))
                 } else {
                     Button {
                         viewModel.sendCurrentMessage()
                     } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.title2)
+                        Label("Send", systemImage: "arrow.up.circle.fill")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AzulejoPrimaryButtonStyle(compact: true))
                     .disabled(
                         viewModel.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             && viewModel.pendingDocuments.isEmpty
@@ -190,7 +263,7 @@ struct ChatView: View {
                 }
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, EccoSpacing.pageMargin)
         .padding(.vertical, 12)
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
@@ -220,14 +293,8 @@ struct ChatView: View {
 private struct MessageBubbleView: View {
     let message: ChatMessage
     let isStreamingThis: Bool
+    @Environment(\.eccoTheme) private var theme
     @State private var copied: Bool = false
-
-    private var renderedMarkdown: AttributedString {
-        (try? AttributedString(
-            markdown: message.content,
-            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(message.content)
-    }
 
     var body: some View {
         HStack {
@@ -237,23 +304,28 @@ private struct MessageBubbleView: View {
                     if !message.documentNames.isEmpty {
                         HStack(spacing: 6) {
                             ForEach(message.documentNames, id: \.self) { name in
-                                Label(name, systemImage: "doc.text.fill")
-                                    .font(.caption)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color.accentColor.opacity(0.14))
-                                    .cornerRadius(6)
+                                HStack(spacing: 5) {
+                                    Image(systemName: "doc.text.fill")
+                                        .foregroundColor(theme.primary)
+                                    Text(name)
+                                        .foregroundColor(theme.onSurface)
+                                }
+                                .font(EccoTypography.bodySm)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(theme.surfaceVariant)
+                                .cornerRadius(EccoRadius.sm)
                             }
                         }
                     }
                     Text(message.content)
-                        .font(.body)
-                        .foregroundColor(.white)
+                        .font(EccoTypography.bodyMd)
+                        .foregroundColor(theme.userBubbleForeground)
                         .textSelection(.enabled)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(Color.accentColor)
-                        .cornerRadius(14)
+                        .background(theme.userBubbleBackground)
+                        .cornerRadius(EccoRadius.md)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
@@ -261,23 +333,31 @@ private struct MessageBubbleView: View {
                         WeatherCardView(weather: weather)
                     }
 
+                    if let trip = message.trip {
+                        TripCardView(trip: trip)
+                    }
+
+                    if let helpRefs = message.macHelpReferences, !helpRefs.isEmpty {
+                        MacHelpReferencesView(references: helpRefs)
+                    }
+
                     if message.content.isEmpty && isStreamingThis {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .scaleEffect(0.75)
                             Text("Ecco is writing...")
-                                .font(.callout)
-                                .foregroundColor(.secondary)
+                                .font(EccoTypography.bodySm)
+                                .foregroundColor(theme.onSurfaceVariant)
                         }
                         .padding(14)
-                        .background(Color(nsColor: .controlBackgroundColor))
-                        .cornerRadius(14)
+                        .azulejoCard(cornerRadius: EccoRadius.md)
                     } else if !message.content.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(renderedMarkdown)
-                                .font(.body)
-                                .lineSpacing(3)
-                                .textSelection(.enabled)
+                            MarkdownResponseView(
+                                markdown: message.content,
+                                isStreaming: isStreamingThis
+                            )
+                            .textSelection(.enabled)
 
                             if !isStreamingThis {
                                 HStack {
@@ -291,19 +371,20 @@ private struct MessageBubbleView: View {
                                         }
                                     } label: {
                                         Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
+                                            .font(EccoTypography.labelMd)
+                                            .foregroundColor(copied ? theme.secondary : theme.onSurfaceVariant)
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
                         }
                         .padding(14)
-                        .background(Color(nsColor: .controlBackgroundColor))
-                        .cornerRadius(14)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14)
-                                .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
+                        .azulejoCard(cornerRadius: EccoRadius.md)
+                        .shadow(
+                            color: theme.shadow.opacity(theme.isDark ? 0.25 : 0.04),
+                            radius: 6,
+                            x: 0,
+                            y: 2
                         )
                     }
                 }
@@ -315,6 +396,7 @@ private struct MessageBubbleView: View {
 
 private struct WeatherCardView: View {
     let weather: WeatherSnapshot
+    @Environment(\.eccoTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -325,54 +407,193 @@ private struct WeatherCardView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(weather.locationName)
-                        .font(.headline)
+                        .font(EccoTypography.titleLg)
+                        .foregroundColor(theme.onSurface)
                     Text(weather.conditionText)
-                        .font(.callout)
-                        .foregroundColor(.secondary)
+                        .font(EccoTypography.bodySm)
+                        .foregroundColor(theme.onSurfaceVariant)
                 }
 
                 Spacer()
 
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("\(weather.temperatureF)°F")
-                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                        .font(EccoTypography.displayMdMobile)
+                        .foregroundColor(theme.primary)
                     Text("H \(weather.highF)° · L \(weather.lowF)°")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                        .font(EccoTypography.labelMd)
+                        .foregroundColor(theme.onSurfaceVariant)
                 }
             }
+            .padding(14)
+            .background(theme.surfaceVariant.opacity(0.45))
 
             if !weather.dailyForecast.isEmpty {
-                Divider()
+                Rectangle()
+                    .fill(theme.outlineVariant)
+                    .frame(height: 1)
+
                 HStack(spacing: 12) {
                     ForEach(weather.dailyForecast.prefix(5)) { day in
                         VStack(spacing: 4) {
                             Text(day.dayLabel)
-                                .font(.caption.weight(.medium))
-                                .foregroundColor(.secondary)
+                                .font(EccoTypography.bodySm.weight(.medium))
+                                .foregroundColor(theme.onSurfaceVariant)
                             Image(systemName: day.sfSymbol)
                                 .font(.callout)
                                 .symbolRenderingMode(.multicolor)
                             Text("\(day.highF)° / \(day.lowF)°")
-                                .font(.caption)
+                                .font(EccoTypography.labelMd)
+                                .foregroundColor(theme.onSurface)
                         }
                         .frame(maxWidth: .infinity)
                     }
                 }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+            }
+        }
+        .azulejoCard(cornerRadius: EccoRadius.md)
+        .clipped()
+    }
+}
+
+private struct MacHelpReferencesView: View {
+    let references: [MacHelpReference]
+    @Environment(\.eccoTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "book.closed.fill")
+                    .font(.caption)
+                    .foregroundColor(theme.secondary)
+                Text("From Your Mac's Built-in Guide")
+                    .font(EccoTypography.bodySm.weight(.semibold))
+                    .foregroundColor(theme.onSurfaceVariant)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(references) { ref in
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(ref.title)
+                            .font(EccoTypography.bodySm.weight(.medium))
+                            .foregroundColor(theme.onSurface)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(ref.bookName)
+                            .font(EccoTypography.labelMd)
+                            .foregroundColor(theme.onSecondaryContainer)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(theme.secondaryContainer)
+                            .cornerRadius(EccoRadius.sm)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .azulejoCard(cornerRadius: EccoRadius.md)
+    }
+}
+
+private struct TripCardView: View {
+    let trip: TripSnapshot
+    @Environment(\.eccoTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "map.fill")
+                    .font(.callout)
+                    .foregroundColor(theme.primary)
+                Text("\(trip.originName) → \(trip.destinationName)")
+                    .font(EccoTypography.titleMd)
+                    .foregroundColor(theme.onSurface)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Text(trip.recommendedMode)
+                    .font(EccoTypography.labelMd)
+                    .foregroundColor(theme.onTertiaryContainer)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(theme.tertiaryContainer)
+                    .cornerRadius(EccoRadius.sm)
+            }
+
+            Rectangle()
+                .fill(theme.outlineVariant)
+                .frame(height: 1)
+
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label("Driving", systemImage: "car.fill")
+                        .font(EccoTypography.bodySm.weight(.semibold))
+                        .foregroundColor(theme.onSurfaceVariant)
+                    if trip.isDrivable,
+                       let miles = trip.drivingDistanceMiles,
+                       let dur = trip.formattedDriveDuration {
+                        Text("\(miles) mi · \(dur)")
+                            .font(EccoTypography.titleMd)
+                            .foregroundColor(theme.onSurface)
+                        if let days = trip.recommendedDrivingDays {
+                            Text(days == 1 ? "Single-day drive" : "~\(days) driving days (7–8h/day)")
+                                .font(EccoTypography.bodySm)
+                                .foregroundColor(theme.onSurfaceVariant)
+                        }
+                    } else {
+                        Text("Flight required")
+                            .font(EccoTypography.titleMd)
+                            .foregroundColor(theme.onSurface)
+                        Text("No continuous driving route")
+                            .font(EccoTypography.bodySm)
+                            .foregroundColor(theme.onSurfaceVariant)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Label("Flying", systemImage: "airplane")
+                        .font(EccoTypography.bodySm.weight(.semibold))
+                        .foregroundColor(theme.onSurfaceVariant)
+                    if let flightDur = trip.formattedFlightDuration {
+                        Text("~\(flightDur) nonstop")
+                            .font(EccoTypography.titleMd)
+                            .foregroundColor(theme.onSurface)
+                        Text("\(trip.airDistanceMiles) mi air distance")
+                            .font(EccoTypography.bodySm)
+                            .foregroundColor(theme.onSurfaceVariant)
+                    } else {
+                        Text("Short regional hop")
+                            .font(EccoTypography.titleMd)
+                            .foregroundColor(theme.onSurface)
+                        Text("\(trip.airDistanceMiles) mi straight-line")
+                            .font(EccoTypography.bodySm)
+                            .foregroundColor(theme.onSurfaceVariant)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if trip.originIsRegion || trip.destinationIsRegion || trip.isEstimated {
+                Text(footnoteText)
+                    .font(EccoTypography.labelMd)
+                    .foregroundColor(theme.onSurfaceVariant)
             }
         }
         .padding(14)
-        .background(
-            LinearGradient(
-                colors: [Color.blue.opacity(0.12), Color.cyan.opacity(0.06)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .cornerRadius(14)
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.blue.opacity(0.22), lineWidth: 1)
-        )
+        .azulejoCard(cornerRadius: EccoRadius.md)
+    }
+
+    private var footnoteText: String {
+        var notes: [String] = []
+        if trip.originIsRegion || trip.destinationIsRegion {
+            notes.append("State/region routed via primary hub")
+        }
+        if trip.isEstimated {
+            notes.append("Estimated offline from coordinates")
+        }
+        return notes.joined(separator: " · ")
     }
 }

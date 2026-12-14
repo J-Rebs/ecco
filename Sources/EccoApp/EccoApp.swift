@@ -26,13 +26,15 @@ struct EccoApp: App {
 
     var body: some Scene {
         WindowGroup {
-            MainWindowView(viewModel: viewModel)
-                .frame(minWidth: 780, minHeight: 580)
-                .onAppear {
-                    appDelegate.viewModel = viewModel
-                }
+            EccoThemeRoot(appearance: viewModel.preferences.appearance) {
+                MainWindowView(viewModel: viewModel)
+            }
+            .frame(minWidth: 780, minHeight: 580)
+            .onAppear {
+                appDelegate.viewModel = viewModel
+            }
         }
-        .defaultSize(width: 980, height: 700)
+        .defaultSize(width: 1040, height: 720)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Chat") {
@@ -43,7 +45,9 @@ struct EccoApp: App {
         }
 
         Settings {
-            SettingsView(viewModel: viewModel)
+            EccoThemeRoot(appearance: viewModel.preferences.appearance) {
+                SettingsView(viewModel: viewModel)
+            }
         }
     }
 }

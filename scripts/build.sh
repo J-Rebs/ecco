@@ -32,6 +32,7 @@ swiftc -sdk "$SDK" -target arm64-apple-macos13.0 $OPT_FLAG \
 echo "Building EccoApp..."
 swiftc -sdk "$SDK" -target arm64-apple-macos13.0 $OPT_FLAG \
   -parse-as-library \
+  -framework CoreSpotlight \
   -I "$BUILD_DIR" \
   "$BUILD_DIR/libEccoCore.a" \
   "$ROOT"/Sources/EccoApp/*.swift \
@@ -40,6 +41,7 @@ swiftc -sdk "$SDK" -target arm64-apple-macos13.0 $OPT_FLAG \
 if [[ "$RUN_TESTS" -eq 1 ]]; then
   echo "Building & running EccoTests..."
   swiftc -sdk "$SDK" -target arm64-apple-macos13.0 \
+    -framework CoreSpotlight \
     -I "$BUILD_DIR" \
     "$BUILD_DIR/libEccoCore.a" \
     "$ROOT"/Sources/EccoTests/main.swift \

@@ -100,15 +100,15 @@ for (name, px) in specs {
     let corner = size * 0.22
     let path = NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner)
     let gradient = NSGradient(
-        starting: NSColor(calibratedRed: 0.13, green: 0.56, blue: 0.72, alpha: 1.0),
-        ending: NSColor(calibratedRed: 0.08, green: 0.34, blue: 0.56, alpha: 1.0)
+        starting: NSColor(calibratedRed: 0.173, green: 0.290, blue: 0.431, alpha: 1.0),
+        ending: NSColor(calibratedRed: 0.071, green: 0.200, blue: 0.337, alpha: 1.0)
     )!
     gradient.draw(in: path, angle: -55)
 
-    // Warm chat bubble + sparkle mark
+    // Warm limestone-porcelain chat mark
     let bubbleRect = NSRect(x: size * 0.23, y: size * 0.27, width: size * 0.54, height: size * 0.44)
     let bubble = NSBezierPath(roundedRect: bubbleRect, xRadius: size * 0.14, yRadius: size * 0.14)
-    NSColor.white.withAlphaComponent(0.95).setFill()
+    NSColor(calibratedRed: 0.984, green: 0.976, blue: 0.961, alpha: 0.97).setFill()
     bubble.fill()
 
     let tail = NSBezierPath()

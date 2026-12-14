@@ -90,6 +90,123 @@ public enum MessageRole: String, Codable, Equatable {
     case assistant
 }
 
+public struct MacHelpReference: Identifiable, Codable, Equatable, Hashable {
+    public let id: String
+    public let title: String
+    public let bookName: String
+    public let summary: String
+
+    public init(id: String, title: String, bookName: String, summary: String) {
+        self.id = id
+        self.title = title
+        self.bookName = bookName
+        self.summary = summary
+    }
+}
+
+public struct TripSnapshot: Codable, Equatable, Hashable {
+    public let originName: String
+    public let destinationName: String
+    public let originIsRegion: Bool
+    public let destinationIsRegion: Bool
+    public let airDistanceMiles: Int
+    public let drivingDistanceMiles: Int?
+    public let drivingDistanceKm: Int?
+    public let drivingDurationMinutes: Int?
+    public let isDrivable: Bool
+    public let isEstimated: Bool
+    public let estimatedFlightMinutes: Int?
+    public let recommendedDrivingDays: Int?
+    public let recommendedMode: String
+    public let fetchedAt: Date
+
+    public init(
+        originName: String,
+        destinationName: String,
+        originIsRegion: Bool = false,
+        destinationIsRegion: Bool = false,
+        airDistanceMiles: Int,
+        drivingDistanceMiles: Int?,
+        drivingDistanceKm: Int?,
+        drivingDurationMinutes: Int?,
+        isDrivable: Bool,
+        isEstimated: Bool,
+        estimatedFlightMinutes: Int?,
+        recommendedDrivingDays: Int?,
+        recommendedMode: String,
+        fetchedAt: Date = Date()
+    ) {
+        self.originName = originName
+        self.destinationName = destinationName
+        self.originIsRegion = originIsRegion
+        self.destinationIsRegion = destinationIsRegion
+        self.airDistanceMiles = airDistanceMiles
+        self.drivingDistanceMiles = drivingDistanceMiles
+        self.drivingDistanceKm = drivingDistanceKm
+        self.drivingDurationMinutes = drivingDurationMinutes
+        self.isDrivable = isDrivable
+        self.isEstimated = isEstimated
+        self.estimatedFlightMinutes = estimatedFlightMinutes
+        self.recommendedDrivingDays = recommendedDrivingDays
+        self.recommendedMode = recommendedMode
+        self.fetchedAt = fetchedAt
+    }
+
+    public static func formatDuration(minutes: Int) -> String {
+        let clamped = max(1, minutes)
+        let hours = clamped / 60
+        let mins = clamped % 60
+        if hours == 0 {
+            return "\(mins)m"
+        }
+        if mins == 0 {
+            return "\(hours)h"
+        }
+        return "\(hours)h \(mins)m"
+    }
+
+    public var formattedDriveDuration: String? {
+        drivingDurationMinutes.map(Self.formatDuration(minutes:))
+    }
+
+    public var formattedFlightDuration: String? {
+        estimatedFlightMinutes.map(Self.formatDuration(minutes:))
+    }
+
+    public func promptSummary() -> String {
+        var lines: [String] = []
+        let originNote = originIsRegion ? " (broad state/region reference hub)" : ""
+        let destNote = destinationIsRegion ? " (broad state/region reference hub)" : ""
+        lines.append("Origin: \(originName)\(originNote)")
+        lines.append("Destination: \(destinationName)\(destNote)")
+
+        if isDrivable,
+           let driveMiles = drivingDistanceMiles,
+           let driveKm = drivingDistanceKm,
+           let driveDur = formattedDriveDuration {
+            let estTag = isEstimated ? " (estimated)" : ""
+            var driveLine = "Driving\(estTag): \(driveMiles) miles (\(driveKm) km), \(driveDur) of pure driving time"
+            if let days = recommendedDrivingDays {
+                let dayLabel = days == 1 ? "1 day" : "\(days) days"
+                driveLine += " (realistic pace: \(dayLabel) at ~7-8 hrs/day)"
+            }
+            lines.append(driveLine)
+        } else {
+            lines.append("Driving: Not drivable by car (requires flight)")
+        }
+
+        if let flightDur = formattedFlightDuration {
+            lines.append("Flying: ~\(flightDur) nonstop flight time (\(airDistanceMiles) miles straight-line)")
+        } else {
+            lines.append("Straight-line distance: \(airDistanceMiles) miles")
+        }
+
+        lines.append("Recommended travel mode: \(recommendedMode)")
+        lines.append("IMPORTANT: Use these exact verified distances, driving times, driving days, and flight times. Never shorten or invent travel times.")
+        return lines.joined(separator: "\n")
+    }
+}
+
 public struct ChatMessage: Identifiable, Codable, Equatable {
     public let id: UUID
     public let role: MessageRole
@@ -97,6 +214,8 @@ public struct ChatMessage: Identifiable, Codable, Equatable {
     public let timestamp: Date
     public var weather: WeatherSnapshot?
     public var documentNames: [String]
+    public var macHelpReferences: [MacHelpReference]?
+    public var trip: TripSnapshot?
 
     public init(
         id: UUID = UUID(),
@@ -104,7 +223,9 @@ public struct ChatMessage: Identifiable, Codable, Equatable {
         content: String,
         timestamp: Date = Date(),
         weather: WeatherSnapshot? = nil,
-        documentNames: [String] = []
+        documentNames: [String] = [],
+        macHelpReferences: [MacHelpReference]? = nil,
+        trip: TripSnapshot? = nil
     ) {
         self.id = id
         self.role = role
@@ -112,6 +233,8 @@ public struct ChatMessage: Identifiable, Codable, Equatable {
         self.timestamp = timestamp
         self.weather = weather
         self.documentNames = documentNames
+        self.macHelpReferences = macHelpReferences
+        self.trip = trip
     }
 }
 
@@ -165,21 +288,92 @@ public struct ModelPreset: Identifiable, Codable, Equatable, Hashable {
     }
 }
 
+public enum AppAppearance: String, Codable, CaseIterable, Identifiable {
+    case light
+    case dark
+    case system
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .light: return "Azulejo Light"
+        case .dark: return "Azulejo Dark"
+        case .system: return "Match Mac"
+        }
+    }
+}
+
+public enum EccoRelativeTime {
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("MMM d")
+        return formatter
+    }()
+
+    public static func string(for date: Date, relativeTo now: Date = Date()) -> String {
+        let interval = now.timeIntervalSince(date)
+        if interval < 60 {
+            return "Just now"
+        }
+        let minutes = Int(interval / 60)
+        if minutes < 60 {
+            return "\(minutes)m ago"
+        }
+        let calendar = Calendar.current
+        if calendar.isDate(date, inSameDayAs: now) {
+            let hours = max(1, Int(interval / 3600))
+            return "\(hours)h ago"
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return "Yesterday"
+        }
+        let startOfDate = calendar.startOfDay(for: date)
+        let startOfNow = calendar.startOfDay(for: now)
+        let days = calendar.dateComponents([.day], from: startOfDate, to: startOfNow).day ?? 0
+        if days > 0 && days < 7 {
+            return "\(days)d ago"
+        }
+        return dateFormatter.string(from: date)
+    }
+}
+
 public struct UserPreferences: Codable, Equatable {
     public var selectedModelId: String
     public var homeCity: String
     public var dietaryNotes: String
     public var customModelPath: String?
+    public var appearance: AppAppearance
+
+    private enum CodingKeys: String, CodingKey {
+        case selectedModelId
+        case homeCity
+        case dietaryNotes
+        case customModelPath
+        case appearance
+    }
 
     public init(
         selectedModelId: String = "balanced",
         homeCity: String = "",
         dietaryNotes: String = "",
-        customModelPath: String? = nil
+        customModelPath: String? = nil,
+        appearance: AppAppearance = .light
     ) {
         self.selectedModelId = selectedModelId
         self.homeCity = homeCity
         self.dietaryNotes = dietaryNotes
         self.customModelPath = customModelPath
+        self.appearance = appearance
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.selectedModelId = try container.decodeIfPresent(String.self, forKey: .selectedModelId) ?? "balanced"
+        self.homeCity = try container.decodeIfPresent(String.self, forKey: .homeCity) ?? ""
+        self.dietaryNotes = try container.decodeIfPresent(String.self, forKey: .dietaryNotes) ?? ""
+        self.customModelPath = try container.decodeIfPresent(String.self, forKey: .customModelPath)
+        self.appearance = try container.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .light
     }
 }

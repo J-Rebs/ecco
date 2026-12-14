@@ -31,8 +31,8 @@ public enum ModelCatalog {
     public static let presets: [ModelPreset] = [
         ModelPreset(
             id: "fast",
-            displayName: "Fast & Light",
-            subtitle: "Smallest download and instant replies for quick questions (LFM 2.5 1.2B)",
+            displayName: "Quick & Simple",
+            subtitle: "Smallest download and instant replies for everyday questions (LFM 2.5 1.2B)",
             sizeLabel: "~700 MB",
             fileName: "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
             downloadURL: URL(string: "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf")!,

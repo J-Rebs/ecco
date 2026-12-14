@@ -20,31 +20,57 @@ final class AppViewModel: ObservableObject {
     @Published var downloadStatusText: String = ""
     @Published var runtimeStatusText: String = ""
     @Published var bannerError: String?
+    @Published var bannerNotice: String?
+    @Published var showChatLimitAlert: Bool = false
+    @Published var pendingOldestChatTitleToDelete: String = ""
+    @Published var macManualStatus: MacManualStatus = MacManualStatus(
+        articleCount: 0,
+        bookCount: 0,
+        macOSVersion: MacManualService.currentMacOSVersion()
+    )
 
     let store: ConversationStore
     let runtimeManager: LlamaRuntimeManager
     let chatClient: ChatClient
+    let macManualService: MacManualService
     private let downloader = ModelDownloader()
     private var generationTask: Task<Void, Never>?
 
     init(
         store: ConversationStore = ConversationStore(),
         runtimeManager: LlamaRuntimeManager = LlamaRuntimeManager(),
-        chatClient: ChatClient = ChatClient()
+        chatClient: ChatClient = ChatClient(),
+        macManualService: MacManualService = MacManualService()
     ) {
         self.store = store
         self.runtimeManager = runtimeManager
         self.chatClient = chatClient
+        self.macManualService = macManualService
         let loadedPrefs = store.loadPreferences()
         self.preferences = loadedPrefs
 
         var loadedConvs = store.loadConversations()
+        if loadedConvs.count > ConversationStore.maxConversations {
+            let pruned = store.pruneExcessConversations(maxCount: ConversationStore.maxConversations)
+            loadedConvs = store.loadConversations()
+            if !pruned.isEmpty {
+                let noun = pruned.count == 1 ? "chat" : "chats"
+                self.bannerNotice = "Ecco keeps up to \(ConversationStore.maxConversations) chats at once. Removed \(pruned.count) oldest \(noun) to stay within the limit."
+            }
+        }
         if loadedConvs.isEmpty {
             let starter = ChatConversation(title: "New Chat")
             loadedConvs = [starter]
         }
         self.conversations = loadedConvs
         self.selectedConversationID = loadedConvs.first?.id
+
+        Task.detached(priority: .utility) { [macManualService] in
+            let status = macManualService.status()
+            await MainActor.run { [weak self] in
+                self?.macManualStatus = status
+            }
+        }
     }
 
     var hasInstalledModel: Bool {
@@ -74,6 +100,35 @@ final class AppViewModel: ObservableObject {
         return conversations.first(where: { $0.id == id })
     }
 
+    var maxConversations: Int {
+        ConversationStore.maxConversations
+    }
+
+    var conversationCount: Int {
+        conversations.count
+    }
+
+    var isAtConversationLimit: Bool {
+        conversations.count >= maxConversations
+    }
+
+    var oldestConversation: ChatConversation? {
+        ConversationStore.sortedNewestFirst(conversations).last
+    }
+
+    var wouldDeleteOldestOnNewChat: Bool {
+        conversations.count >= maxConversations && !conversations.contains(where: { $0.messages.isEmpty })
+    }
+
+    var olderThan30DaysCount: Int {
+        let cutoff = cutoffDate(daysAgo: 30)
+        return conversations.filter { !$0.messages.isEmpty && $0.updatedAt < cutoff }.count
+    }
+
+    var hasAnyDeletableHistory: Bool {
+        conversations.count > 1 || !(activeConversation?.messages.isEmpty ?? true)
+    }
+
     func shutdownRuntime() {
         generationTask?.cancel()
         downloader.cancel()
@@ -97,6 +152,43 @@ final class AppViewModel: ObservableObject {
             draftText = ""
             return
         }
+        if let existingEmpty = conversations.first(where: { $0.messages.isEmpty }) {
+            selectedConversationID = existingEmpty.id
+            pendingDocuments.removeAll()
+            draftText = ""
+            bannerError = nil
+            return
+        }
+        if conversations.count >= maxConversations {
+            pendingOldestChatTitleToDelete = oldestConversation?.title ?? "your oldest chat"
+            showChatLimitAlert = true
+            return
+        }
+        createAndSelectNewChat(pruningOldestIfNeeded: false)
+    }
+
+    func confirmStartNewChatAtLimit() {
+        showChatLimitAlert = false
+        pendingOldestChatTitleToDelete = ""
+        createAndSelectNewChat(pruningOldestIfNeeded: true)
+    }
+
+    private func createAndSelectNewChat(pruningOldestIfNeeded: Bool) {
+        if isGenerating {
+            stopGenerating()
+        }
+        if pruningOldestIfNeeded {
+            let targetKeep = max(0, maxConversations - 1)
+            let toPrune = ConversationStore.oldestConversationsToPrune(from: conversations, maxCount: targetKeep)
+            _ = removeConversations(toPrune, ensureFallbackChat: false)
+            if !toPrune.isEmpty {
+                if toPrune.count == 1 {
+                    bannerNotice = "Deleted oldest chat \"\(toPrune[0].title)\" to stay within the \(maxConversations)-chat limit."
+                } else {
+                    bannerNotice = "Deleted \(toPrune.count) oldest chats to stay within the \(maxConversations)-chat limit."
+                }
+            }
+        }
         let conv = ChatConversation(title: "New Chat")
         conversations.insert(conv, at: 0)
         selectedConversationID = conv.id
@@ -106,6 +198,9 @@ final class AppViewModel: ObservableObject {
     }
 
     func deleteConversation(id: UUID) {
+        if isGenerating && selectedConversationID == id {
+            stopGenerating()
+        }
         try? store.deleteConversation(id: id)
         conversations.removeAll(where: { $0.id == id })
         if conversations.isEmpty {
@@ -115,6 +210,86 @@ final class AppViewModel: ObservableObject {
         } else if selectedConversationID == id {
             selectedConversationID = conversations.first?.id
         }
+    }
+
+    func deleteOldestConversation() {
+        guard conversations.count > 1, let oldest = oldestConversation else { return }
+        let removed = removeConversations([oldest])
+        if removed > 0 {
+            bannerNotice = "Deleted oldest chat \"\(oldest.title)\"."
+        }
+    }
+
+    func deleteOldestConversations(keepingLatest count: Int) {
+        let keep = max(1, count)
+        let toPrune = ConversationStore.oldestConversationsToPrune(from: conversations, maxCount: keep)
+        let removed = removeConversations(toPrune)
+        if removed > 0 {
+            let noun = removed == 1 ? "chat" : "chats"
+            bannerNotice = "Deleted \(removed) oldest \(noun), keeping your latest \(keep)."
+        }
+    }
+
+    func deleteConversationsOlderThan(days: Int) {
+        let cutoff = cutoffDate(daysAgo: days)
+        let toDelete = conversations.filter { !$0.messages.isEmpty && $0.updatedAt < cutoff }
+        let removed = removeConversations(toDelete)
+        if removed > 0 {
+            let noun = removed == 1 ? "chat" : "chats"
+            bannerNotice = "Deleted \(removed) \(noun) older than \(days) days."
+        } else {
+            bannerNotice = "No chats older than \(days) days found."
+        }
+    }
+
+    func deleteAllOtherConversations() {
+        guard let activeID = selectedConversationID else { return }
+        let toDelete = conversations.filter { $0.id != activeID }
+        let removed = removeConversations(toDelete)
+        if removed > 0 {
+            let noun = removed == 1 ? "chat" : "chats"
+            bannerNotice = "Deleted \(removed) other \(noun)."
+        }
+    }
+
+    func deleteAllConversations() {
+        if isGenerating {
+            stopGenerating()
+        }
+        let all = conversations
+        let removed = removeConversations(all, ensureFallbackChat: true)
+        pendingDocuments.removeAll()
+        draftText = ""
+        bannerError = nil
+        if removed > 0 {
+            bannerNotice = "Deleted all saved chats."
+        }
+    }
+
+    private func cutoffDate(daysAgo days: Int) -> Date {
+        Calendar.current.date(byAdding: .day, value: -days, to: Date())
+            ?? Date().addingTimeInterval(TimeInterval(-days * 86_400))
+    }
+
+    @discardableResult
+    private func removeConversations(_ toRemove: [ChatConversation], ensureFallbackChat: Bool = true) -> Int {
+        guard !toRemove.isEmpty else { return 0 }
+        let idsToRemove = Set(toRemove.map(\.id))
+        if isGenerating, let selectedID = selectedConversationID, idsToRemove.contains(selectedID) {
+            stopGenerating()
+        }
+        try? store.deleteConversations(ids: Array(idsToRemove))
+        let before = conversations.count
+        conversations.removeAll(where: { idsToRemove.contains($0.id) })
+        let removed = before - conversations.count
+        if ensureFallbackChat && conversations.isEmpty {
+            let fresh = ChatConversation(title: "New Chat")
+            conversations = [fresh]
+            selectedConversationID = fresh.id
+        } else if let selectedID = selectedConversationID, idsToRemove.contains(selectedID) {
+            selectedConversationID = conversations.first?.id
+        }
+        return removed
     }
 
     func pickDocuments() {
@@ -299,6 +474,10 @@ final class AppViewModel: ObservableObject {
 
         do {
             var weatherSnapshot: WeatherSnapshot? = nil
+            var tripSnapshot: TripSnapshot? = nil
+            var matchedArticles: [MacHelpArticle] = []
+            var macHelpRefs: [MacHelpReference]? = nil
+
             if let city = WeatherService.extractWeatherQuery(from: userText, defaultCity: preferences.homeCity) {
                 isCheckingWeather = true
                 runtimeStatusText = "Checking weather for \(city)..."
@@ -308,12 +487,48 @@ final class AppViewModel: ObservableObject {
                         conversationID: conversationID,
                         messageID: assistantMessageID,
                         content: "",
-                        weather: fetched
+                        weather: fetched,
+                        macHelpReferences: nil,
+                        trip: nil
                     )
                 }
                 isCheckingWeather = false
-            } else if userText.lowercased().contains("weather") && preferences.homeCity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                // Mention gently in reply or let user ask with a city; model handles if no city saved.
+            } else if let tripQuery = TripService.extractTripQuery(from: userText, defaultOrigin: preferences.homeCity) {
+                runtimeStatusText = "Checking route from \(tripQuery.origin) to \(tripQuery.destination)..."
+                if let fetchedTrip = try? await TripService.planTrip(origin: tripQuery.origin, destination: tripQuery.destination) {
+                    tripSnapshot = fetchedTrip
+                    updateAssistantMessage(
+                        conversationID: conversationID,
+                        messageID: assistantMessageID,
+                        content: "",
+                        weather: nil,
+                        macHelpReferences: nil,
+                        trip: fetchedTrip
+                    )
+                }
+            } else if MacManualService.shouldConsultManual(for: userText, hasAttachedDocuments: !documents.isEmpty) {
+                runtimeStatusText = "Checking your Mac's User Guide..."
+                let searchResult = await Task.detached(priority: .userInitiated) { [macManualService] in
+                    let matches = macManualService.search(query: userText, limit: 3)
+                    let status = macManualService.status()
+                    return (matches, status)
+                }.value
+                matchedArticles = searchResult.0
+                if searchResult.1.articleCount > 0 || !macManualStatus.isAvailable {
+                    macManualStatus = searchResult.1
+                }
+                if !matchedArticles.isEmpty {
+                    let refs = matchedArticles.map(\.reference)
+                    macHelpRefs = refs
+                    updateAssistantMessage(
+                        conversationID: conversationID,
+                        messageID: assistantMessageID,
+                        content: "",
+                        weather: nil,
+                        macHelpReferences: refs,
+                        trip: nil
+                    )
+                }
             }
 
             guard let modelURL = ModelCatalog.activeModelURL(for: preferences) else {
@@ -329,7 +544,9 @@ final class AppViewModel: ObservableObject {
                 latestUserText: userText,
                 preferences: preferences,
                 weather: weatherSnapshot,
-                documents: documents
+                documents: documents,
+                macHelpArticles: matchedArticles,
+                trip: tripSnapshot
             )
 
             let finalReply = try await chatClient.streamCompletion(port: port, messages: messages) { [weak self] partial in
@@ -337,7 +554,9 @@ final class AppViewModel: ObservableObject {
                     conversationID: conversationID,
                     messageID: assistantMessageID,
                     content: partial,
-                    weather: weatherSnapshot
+                    weather: weatherSnapshot,
+                    macHelpReferences: macHelpRefs,
+                    trip: tripSnapshot
                 )
             }
 
@@ -349,7 +568,9 @@ final class AppViewModel: ObservableObject {
                     conversationID: conversationID,
                     messageID: assistantMessageID,
                     content: fallback,
-                    weather: weatherSnapshot
+                    weather: weatherSnapshot,
+                    macHelpReferences: macHelpRefs,
+                    trip: tripSnapshot
                 )
             }
             persistConversation(id: conversationID)
@@ -361,7 +582,9 @@ final class AppViewModel: ObservableObject {
                 conversationID: conversationID,
                 messageID: assistantMessageID,
                 content: "I ran into a problem: \(error.localizedDescription)",
-                weather: nil
+                weather: nil,
+                macHelpReferences: nil,
+                trip: nil
             )
             persistConversation(id: conversationID)
         }
@@ -370,6 +593,14 @@ final class AppViewModel: ObservableObject {
     private func ensureSelectedConversationID() -> UUID? {
         if let id = selectedConversationID, conversations.contains(where: { $0.id == id }) {
             return id
+        }
+        if let existingEmpty = conversations.first(where: { $0.messages.isEmpty }) {
+            selectedConversationID = existingEmpty.id
+            return existingEmpty.id
+        }
+        if conversations.count >= maxConversations {
+            let toPrune = ConversationStore.oldestConversationsToPrune(from: conversations, maxCount: max(0, maxConversations - 1))
+            _ = removeConversations(toPrune, ensureFallbackChat: false)
         }
         let fresh = ChatConversation(title: "New Chat")
         conversations.insert(fresh, at: 0)
@@ -399,7 +630,9 @@ final class AppViewModel: ObservableObject {
         conversationID: UUID,
         messageID: UUID,
         content: String,
-        weather: WeatherSnapshot?
+        weather: WeatherSnapshot?,
+        macHelpReferences: [MacHelpReference]?,
+        trip: TripSnapshot?
     ) {
         guard let cIdx = conversations.firstIndex(where: { $0.id == conversationID }),
               let mIdx = conversations[cIdx].messages.firstIndex(where: { $0.id == messageID }) else { return }
@@ -407,12 +640,25 @@ final class AppViewModel: ObservableObject {
         if let weather {
             conversations[cIdx].messages[mIdx].weather = weather
         }
+        if let macHelpReferences {
+            conversations[cIdx].messages[mIdx].macHelpReferences = macHelpReferences
+        }
+        if let trip {
+            conversations[cIdx].messages[mIdx].trip = trip
+        }
         conversations[cIdx].updatedAt = Date()
     }
 
     private func persistConversation(id: UUID) {
         guard let conv = conversation(for: id), !conv.messages.isEmpty else { return }
-        try? store.saveConversation(conv)
+        let pruned = (try? store.saveConversation(conv, maxCount: maxConversations)) ?? []
+        if !pruned.isEmpty {
+            let prunedIDs = Set(pruned.map(\.id))
+            conversations.removeAll(where: { prunedIDs.contains($0.id) })
+            if let selectedID = selectedConversationID, prunedIDs.contains(selectedID) {
+                selectedConversationID = conversations.first?.id
+            }
+        }
     }
 
     func openSettingsWindow() {
