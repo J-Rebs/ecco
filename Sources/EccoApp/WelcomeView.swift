@@ -4,9 +4,9 @@ import SwiftUI
 struct SetupView: View {
     @ObservedObject var viewModel: AppViewModel
     @Environment(\.eccoTheme) private var theme
-    @State private var chosenPresetId: String = "balanced"
 
     var body: some View {
+        let omni = ModelCatalog.omniPreset
         ScrollView {
             VStack(spacing: EccoSpacing.gutterLG) {
                 Spacer(minLength: 18)
@@ -19,7 +19,7 @@ struct SetupView: View {
                         .tracking(-0.5)
                         .foregroundColor(theme.onSurface)
 
-                    Text("Your calm, private everyday companion that runs right on your Mac — no accounts, no subscriptions, no separate setup.")
+                    Text("Your calm, private everyday companion that runs right on your Mac — talk, type, or share photos with one unified local AI.")
                         .font(EccoTypography.bodyLg)
                         .foregroundColor(theme.onSurfaceVariant)
                         .multilineTextAlignment(.center)
@@ -29,45 +29,42 @@ struct SetupView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Step 1: Choose an Assistant Size (One-Time Download)")
-                        .font(EccoTypography.titleMd)
-                        .foregroundColor(theme.onSurface)
+                    HStack(spacing: 14) {
+                        Image(systemName: "waveform.circle.fill")
+                            .font(.system(size: 30))
+                            .foregroundColor(theme.primary)
 
-                    ForEach(ModelCatalog.presets) { preset in
-                        let isSelected = chosenPresetId == preset.id
-                        Button {
-                            chosenPresetId = preset.id
-                        } label: {
-                            HStack(spacing: 14) {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .font(.title2)
-                                    .foregroundColor(isSelected ? theme.primary : theme.outline)
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text(preset.displayName)
-                                            .font(EccoTypography.titleMd)
-                                            .foregroundColor(theme.onSurface)
-                                        Spacer()
-                                        Text(preset.sizeLabel)
-                                            .font(EccoTypography.labelMd)
-                                            .foregroundColor(theme.onSurfaceVariant)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(theme.surfaceContainer)
-                                            .cornerRadius(EccoRadius.sm)
-                                    }
-                                    Text(preset.subtitle)
-                                        .font(EccoTypography.bodySm)
-                                        .foregroundColor(theme.onSurfaceVariant)
-                                        .multilineTextAlignment(.leading)
-                                }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(omni.displayName)
+                                    .font(EccoTypography.titleMd)
+                                    .foregroundColor(theme.onSurface)
+                                Spacer()
+                                Text(omni.sizeLabel)
+                                    .font(EccoTypography.labelMd)
+                                    .foregroundColor(theme.onSecondaryContainer)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(theme.secondaryContainer)
+                                    .cornerRadius(EccoRadius.sm)
                             }
-                            .padding(14)
-                            .azulejoCard(interactive: true, isSelected: isSelected, cornerRadius: EccoRadius.md)
+                            Text(omni.subtitle)
+                                .font(EccoTypography.bodySm)
+                                .foregroundColor(theme.onSurfaceVariant)
+                                .multilineTextAlignment(.leading)
+
+                            HStack(spacing: 8) {
+                                Label("Text Chat", systemImage: "text.bubble")
+                                Label("Natural Voice", systemImage: "mic")
+                                Label("Vision", systemImage: "photo")
+                            }
+                            .font(EccoTypography.labelMd)
+                            .foregroundColor(theme.primary)
+                            .padding(.top, 4)
                         }
-                        .buttonStyle(.plain)
                     }
+                    .padding(16)
+                    .azulejoCard(interactive: false, isSelected: true, cornerRadius: EccoRadius.md)
                 }
                 .frame(maxWidth: 560)
 
@@ -87,21 +84,14 @@ struct SetupView: View {
                     }
                     .padding(.vertical, 6)
                 } else {
-                    VStack(spacing: 12) {
-                        Button {
-                            viewModel.downloadModel(ModelCatalog.preset(for: chosenPresetId))
-                        } label: {
-                            Label("Download & Start Using Ecco", systemImage: "arrow.down.circle.fill")
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 2)
-                        }
-                        .buttonStyle(AzulejoPrimaryButtonStyle())
-
-                        Button("Or choose a .gguf file already on this Mac...") {
-                            viewModel.chooseCustomGGUF()
-                        }
-                        .buttonStyle(AzulejoSecondaryButtonStyle(compact: true))
+                    Button {
+                        viewModel.downloadOmniModel()
+                    } label: {
+                        Label("Download & Start Using Ecco", systemImage: "arrow.down.circle.fill")
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 2)
                     }
+                    .buttonStyle(AzulejoPrimaryButtonStyle())
                 }
 
                 if let err = viewModel.bannerError {
@@ -214,6 +204,30 @@ struct WelcomeHomeView: View {
                     }
 
                     StarterCard(
+                        icon: "map.fill",
+                        title: "Plan a Trip",
+                        description: "View interactive driving routes, multi-day stops, and flight comparisons.",
+                        iconForeground: theme.secondary,
+                        iconBackground: theme.secondaryContainer
+                    ) {
+                        let city = viewModel.preferences.homeCity.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let q = city.isEmpty
+                            ? "Plan a scenic road trip from Chicago to Denver"
+                            : "Plan a scenic road trip from \(city) to Denver"
+                        viewModel.sendQuickPrompt(q)
+                    }
+
+                    StarterCard(
+                        icon: "chart.line.uptrend.xyaxis",
+                        title: "Check a Stock",
+                        description: "See live prices, 1-month sparklines, and open directly in Stocks.",
+                        iconForeground: theme.primary,
+                        iconBackground: theme.surfaceVariant
+                    ) {
+                        viewModel.sendQuickPrompt("How is Apple stock ($AAPL) doing today?")
+                    }
+
+                    StarterCard(
                         icon: "doc.text.magnifyingglass",
                         title: "Summarize a Document",
                         description: "Pick or drop any PDF, recipe, or letter for plain-English takeaways.",
@@ -236,7 +250,7 @@ struct WelcomeHomeView: View {
                 .frame(maxWidth: 660)
 
                 Button {
-                    viewModel.sendQuickPrompt("What are the best keyboard shortcuts and time-saving features on my Mac to work more efficiently?")
+                    viewModel.openMacTab()
                 } label: {
                     HStack(spacing: 14) {
                         Image(systemName: "command.square.fill")
@@ -250,15 +264,11 @@ struct WelcomeHomeView: View {
                             Text("Master Your Mac")
                                 .font(EccoTypography.titleMd)
                                 .foregroundColor(theme.onSurface)
-                            Text(
-                                viewModel.macManualStatus.isAvailable
-                                    ? "Learn shortcuts, window tiling, and everyday tips using \(viewModel.macManualStatus.articleCount) built-in \(viewModel.macManualStatus.macOSVersion) guide topics."
-                                    : "Ask how to take screenshots, tile windows, or use shortcuts faster on your Mac."
-                            )
-                            .font(EccoTypography.bodySm)
-                            .foregroundColor(theme.onSurfaceVariant)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
+                            Text("Open the Mac tab for shortcuts, window tiling, and built-in macOS tips.")
+                                .font(EccoTypography.bodySm)
+                                .foregroundColor(theme.onSurfaceVariant)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
 
                         Spacer(minLength: 8)
@@ -283,6 +293,95 @@ struct WelcomeHomeView: View {
                     }
                     .buttonStyle(AzulejoSecondaryButtonStyle(compact: true))
                 }
+
+                Spacer(minLength: 20)
+            }
+            .padding(EccoSpacing.gutterLG)
+            .frame(maxWidth: .infinity)
+        }
+        .background(theme.surface)
+    }
+}
+
+struct MacGuideHomeView: View {
+    @ObservedObject var viewModel: AppViewModel
+    @Environment(\.eccoTheme) private var theme
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: EccoSpacing.gutterLG) {
+                Spacer(minLength: 22)
+
+                VStack(spacing: 10) {
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text("Master Your Mac")
+                            .overlay(alignment: .bottom) {
+                                Rectangle()
+                                    .fill(theme.secondary)
+                                    .frame(height: 2.5)
+                                    .offset(y: 2)
+                            }
+                    }
+                    .font(EccoTypography.displayMd)
+                    .tracking(-0.5)
+                    .foregroundColor(theme.onSurface)
+
+                    Text(
+                        viewModel.macManualStatus.isAvailable
+                            ? "\(viewModel.macManualStatus.articleCount) built-in \(viewModel.macManualStatus.macOSVersion) guide topics indexed locally"
+                            : "Ask about macOS shortcuts, System Settings, Finder, Preview, or troubleshooting."
+                    )
+                    .font(EccoTypography.bodyMd)
+                    .foregroundColor(theme.onSurfaceVariant)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 680)
+
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)],
+                    spacing: 16
+                ) {
+                    StarterCard(
+                        icon: "command.square.fill",
+                        title: "Essential Shortcuts",
+                        description: "Learn the fastest built-in Mac keyboard shortcuts and Spotlight tricks.",
+                        iconForeground: theme.secondary,
+                        iconBackground: theme.secondaryContainer
+                    ) {
+                        viewModel.sendQuickPrompt("What are the best keyboard shortcuts and time-saving features on my Mac to work more efficiently?")
+                    }
+
+                    StarterCard(
+                        icon: "macwindow.on.rectangle",
+                        title: "Window Tiling & Split View",
+                        description: "Arrange open apps side by side, in quarters, or across Spaces.",
+                        iconForeground: theme.primary,
+                        iconBackground: theme.surfaceVariant
+                    ) {
+                        viewModel.sendQuickPrompt("How do I tile windows or put two windows side by side on my Mac?")
+                    }
+
+                    StarterCard(
+                        icon: "camera.viewfinder",
+                        title: "Screenshots & Recording",
+                        description: "Capture a window, selection, or screen recording using built-in tools.",
+                        iconForeground: theme.tertiary,
+                        iconBackground: theme.tertiaryContainer
+                    ) {
+                        viewModel.sendQuickPrompt("How do I take a screenshot or screen recording on my Mac?")
+                    }
+
+                    StarterCard(
+                        icon: "folder.badge.gearshape",
+                        title: "AirDrop, Preview & Finder",
+                        description: "Send files wirelessly, sign PDFs in Preview, and organize folders faster.",
+                        iconForeground: theme.primary,
+                        iconBackground: theme.surfaceVariant
+                    ) {
+                        viewModel.sendQuickPrompt("How do I sign a PDF in Preview and share files with AirDrop on my Mac?")
+                    }
+                }
+                .frame(maxWidth: 660)
 
                 Spacer(minLength: 20)
             }

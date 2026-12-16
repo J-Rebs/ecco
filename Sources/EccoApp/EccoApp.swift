@@ -41,6 +41,11 @@ struct EccoApp: App {
                     viewModel.startNewChat()
                 }
                 .keyboardShortcut("n", modifiers: .command)
+
+                Button("Talk to Ecco") {
+                    viewModel.toggleVoiceInput()
+                }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
             }
         }
 

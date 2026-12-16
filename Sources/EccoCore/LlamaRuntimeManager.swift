@@ -20,15 +20,120 @@ public enum RuntimeError: LocalizedError {
 
 public final class LlamaRuntimeManager {
     private let lock = NSLock()
+    private let pidFileURL: URL
     private var process: Process?
     private var activePort: UInt16?
     private var activeModelPath: String?
+    private var activeMMProjPath: String?
+    private var activeContextLength: Int = LlamaRuntimeManager.contextLength()
     private var stderrTail: String = ""
 
-    public init() {}
+    public init(pidFileURL: URL = EccoPaths.runtimePIDURL) {
+        self.pidFileURL = pidFileURL
+    }
 
     deinit {
         stop()
+    }
+
+    private var currentProcessID: pid_t? {
+        lock.lock()
+        defer { lock.unlock() }
+        return process?.processIdentifier
+    }
+
+    public static func contextLength(
+        forPhysicalMemoryBytes physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> Int {
+        // LFM3-Omni-2B is hybrid ShortConv + 11 attention layers (~11.7 KB/token at q8_0 KV),
+        // so 8192 uses ~94 MB KV cache on 8 GB Macs while comfortably fitting large PDFs + chat.
+        return physicalMemoryBytes <= 8_589_934_592 ? 8192 : 16384
+    }
+
+    public static func runtimeArguments(
+        modelPath: String,
+        mmprojPath: String? = nil,
+        port: UInt16,
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> [String] {
+        let contextLength = String(contextLength(forPhysicalMemoryBytes: physicalMemoryBytes))
+        var args: [String] = [
+            "-m", modelPath
+        ]
+        if let mmprojPath, !mmprojPath.isEmpty {
+            args.append(contentsOf: [
+                "-mm", mmprojPath,
+                "--reasoning", "off",
+                "--tts-lang", "en",
+                "--tts-voice", "female"
+            ])
+        }
+        args.append(contentsOf: [
+            "--host", "127.0.0.1",
+            "--port", String(port),
+            "-c", contextLength,
+            "-np", "1",
+            "-b", "512",
+            "-ub", "256",
+            "-fa", "on",
+            "-ctk", "q8_0",
+            "-ctv", "q8_0",
+            "-ngl", "99",
+            "--threads", "4"
+        ])
+        return args
+    }
+
+    public func reapOrphanedRuntime() {
+        Self.reapOrphanedRuntime(pidFileURL: pidFileURL, excludingPID: currentProcessID)
+    }
+
+    public static func reapOrphanedRuntime(pidFileURL: URL, excludingPID: pid_t? = nil) {
+        let fm = FileManager.default
+        guard let raw = try? String(contentsOf: pidFileURL, encoding: .utf8) else {
+            return
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = Int32(trimmed), parsed > 1 else {
+            try? fm.removeItem(at: pidFileURL)
+            return
+        }
+        let pid = pid_t(parsed)
+        if pid == excludingPID {
+            return
+        }
+
+        // Only terminate if the PID still belongs to a live `llama-server` executable.
+        if let exePath = executablePath(for: pid),
+           URL(fileURLWithPath: exePath).lastPathComponent == "llama-server" {
+            if Darwin.kill(pid, SIGTERM) == 0 {
+                let deadline = Date().addingTimeInterval(1.5)
+                while Date() < deadline && Darwin.kill(pid, 0) == 0 {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                if Darwin.kill(pid, 0) == 0 {
+                    _ = Darwin.kill(pid, SIGKILL)
+                }
+            }
+        }
+        try? fm.removeItem(at: pidFileURL)
+    }
+
+    private static func executablePath(for pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        let len = Darwin.proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard len > 0 else { return nil }
+        return String(cString: buffer)
+    }
+
+    private func writePIDFile(pid: pid_t) {
+        let dir = pidFileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? "\(pid)\n".write(to: pidFileURL, atomically: true, encoding: .utf8)
+    }
+
+    private func removePIDFile() {
+        try? FileManager.default.removeItem(at: pidFileURL)
     }
 
     public var currentPort: UInt16? {
@@ -41,6 +146,12 @@ public final class LlamaRuntimeManager {
         lock.lock()
         defer { lock.unlock() }
         return activeModelPath
+    }
+
+    public var currentContextLength: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeContextLength
     }
 
     public static func locateRuntimeBinary() -> URL? {
@@ -69,31 +180,31 @@ public final class LlamaRuntimeManager {
         return nil
     }
 
-    public func ensureRunning(modelURL: URL) async throws -> UInt16 {
-        if let existingPort = runningPortIfMatches(modelPath: modelURL.path) {
+    public func ensureRunning(modelURL: URL, mmprojURL: URL? = nil) async throws -> UInt16 {
+        let mmprojPath = mmprojURL?.path
+        if let existingPort = runningPortIfMatches(modelPath: modelURL.path, mmprojPath: mmprojPath) {
             if await checkHealth(port: existingPort) {
                 return existingPort
             }
         }
 
         stop()
+        reapOrphanedRuntime()
 
         guard let serverURL = Self.locateRuntimeBinary() else {
             throw RuntimeError.binaryNotFound
         }
         let port = try Self.findFreeLocalPort()
+        let ctxLength = Self.contextLength()
 
         let proc = Process()
         proc.executableURL = serverURL
         proc.currentDirectoryURL = serverURL.deletingLastPathComponent()
-        proc.arguments = [
-            "-m", modelURL.path,
-            "--host", "127.0.0.1",
-            "--port", String(port),
-            "-c", "4096",
-            "-ngl", "99",
-            "--threads", "4"
-        ]
+        proc.arguments = Self.runtimeArguments(
+            modelPath: modelURL.path,
+            mmprojPath: mmprojPath,
+            port: port
+        )
 
         var env = ProcessInfo.processInfo.environment
         let runtimeDir = serverURL.deletingLastPathComponent().path
@@ -119,7 +230,8 @@ public final class LlamaRuntimeManager {
             throw RuntimeError.launchFailed(error.localizedDescription)
         }
 
-        setActiveRuntime(process: proc, port: port, modelPath: modelURL.path)
+        setActiveRuntime(process: proc, port: port, modelPath: modelURL.path, mmprojPath: mmprojPath, contextLength: ctxLength)
+        writePIDFile(pid: proc.processIdentifier)
 
         let deadline = Date().addingTimeInterval(45)
         while Date() < deadline {
@@ -145,9 +257,14 @@ public final class LlamaRuntimeManager {
         self.process = nil
         self.activePort = nil
         self.activeModelPath = nil
+        self.activeMMProjPath = nil
+        self.activeContextLength = Self.contextLength()
         lock.unlock()
 
-        guard let proc else { return }
+        guard let proc else {
+            removePIDFile()
+            return
+        }
         if proc.isRunning {
             proc.terminate()
             let deadline = Date().addingTimeInterval(2.0)
@@ -158,21 +275,27 @@ public final class LlamaRuntimeManager {
                 kill(proc.processIdentifier, SIGKILL)
             }
         }
+        removePIDFile()
     }
 
-    private func setActiveRuntime(process: Process, port: UInt16, modelPath: String) {
+    private func setActiveRuntime(process: Process, port: UInt16, modelPath: String, mmprojPath: String?, contextLength: Int) {
         lock.lock()
         self.process = process
         self.activePort = port
         self.activeModelPath = modelPath
+        self.activeMMProjPath = mmprojPath
+        self.activeContextLength = contextLength
         self.stderrTail = ""
         lock.unlock()
     }
 
-    private func runningPortIfMatches(modelPath: String) -> UInt16? {
+    private func runningPortIfMatches(modelPath: String, mmprojPath: String?) -> UInt16? {
         lock.lock()
         defer { lock.unlock() }
-        guard let proc = process, proc.isRunning, activeModelPath == modelPath else {
+        guard let proc = process,
+              proc.isRunning,
+              activeModelPath == modelPath,
+              activeMMProjPath == mmprojPath else {
             return nil
         }
         return activePort

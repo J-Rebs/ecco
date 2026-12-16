@@ -23,6 +23,8 @@ mkdir -p "$BUILD_DIR"
 echo "Building EccoCore ($SDK)..."
 swiftc -sdk "$SDK" -target arm64-apple-macos13.0 $OPT_FLAG \
   -module-name EccoCore \
+  -framework MapKit \
+  -framework CoreLocation \
   -emit-module -emit-module-path "$BUILD_DIR/EccoCore.swiftmodule" \
   -emit-library -static \
   -parse-as-library \
@@ -32,7 +34,10 @@ swiftc -sdk "$SDK" -target arm64-apple-macos13.0 $OPT_FLAG \
 echo "Building EccoApp..."
 swiftc -sdk "$SDK" -target arm64-apple-macos13.0 $OPT_FLAG \
   -parse-as-library \
+  -framework AVFoundation \
   -framework CoreSpotlight \
+  -framework MapKit \
+  -framework CoreLocation \
   -I "$BUILD_DIR" \
   "$BUILD_DIR/libEccoCore.a" \
   "$ROOT"/Sources/EccoApp/*.swift \
@@ -41,7 +46,10 @@ swiftc -sdk "$SDK" -target arm64-apple-macos13.0 $OPT_FLAG \
 if [[ "$RUN_TESTS" -eq 1 ]]; then
   echo "Building & running EccoTests..."
   swiftc -sdk "$SDK" -target arm64-apple-macos13.0 \
+    -framework AVFoundation \
     -framework CoreSpotlight \
+    -framework MapKit \
+    -framework CoreLocation \
     -I "$BUILD_DIR" \
     "$BUILD_DIR/libEccoCore.a" \
     "$ROOT"/Sources/EccoTests/main.swift \

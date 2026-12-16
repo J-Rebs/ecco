@@ -51,6 +51,8 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Ecco uses your microphone so you can talk directly to your private local Liquid AI companion.</string>
 </dict>
 </plist>
 PLIST

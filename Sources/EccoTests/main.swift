@@ -38,6 +38,50 @@ func runAllTests() throws {
         "Explicit city extraction"
     )
     try check(
+        WeatherService.extractWeatherQuery(from: "What's the weather like today in Dallas and what should I wear?", defaultCity: "Madison") == "Dallas",
+        "Starter card clause extraction strips trailing question"
+    )
+    try check(
+        WeatherService.extractWeatherQuery(from: "What's the weather in Seattle right now?", defaultCity: "Madison") == "Seattle",
+        "Strips multi-word 'right now' noise"
+    )
+    try check(
+        WeatherService.extractWeatherQuery(from: "What's the weather in Austin this weekend?", defaultCity: "Madison") == "Austin",
+        "Strips 'this weekend' noise"
+    )
+    try check(
+        WeatherService.extractWeatherQuery(from: "What's the weather in Dallas on Friday?", defaultCity: "Madison") == "Dallas",
+        "Strips 'on Friday' noise"
+    )
+    try check(
+        WeatherService.extractWeatherQuery(from: "What's the weather in New York like?", defaultCity: "Madison") == "New York",
+        "Strips trailing 'like'"
+    )
+    try check(
+        WeatherService.extractWeatherQuery(from: "What's the weather for the next 5 days?", defaultCity: "Madison") == "Madison",
+        "Time-range phrase falls back to home city"
+    )
+    try check(
+        WeatherService.extractWeatherQuery(from: "What's the weather in Chicago, should I bring a jacket?", defaultCity: "Madison") == "Chicago",
+        "Cuts trailing comma question clause"
+    )
+    try check(
+        WeatherService.extractWeatherQuery(from: "What's the weather in Seattle, Washington?", defaultCity: "Madison") == "Seattle, Washington",
+        "Preserves City, State format"
+    )
+    try check(
+        WeatherService.extractWeatherQuery(from: "What's the weather there?", defaultCity: "Dallas", recentLocation: "Austin, TX") == "Austin, TX",
+        "Uses recentLocation when user asks 'there'"
+    )
+    try check(
+        WeatherService.extractWeatherQuery(from: "What about New York?", defaultCity: "Dallas", previousTurnHadWeather: true) == "New York",
+        "Follow-up city without keyword triggers weather when prior turn had weather"
+    )
+    try check(
+        WeatherService.extractWeatherQuery(from: "What about New York?", defaultCity: "Dallas", previousTurnHadWeather: false) == nil,
+        "Non-weather follow-up does not trigger weather without prior weather context"
+    )
+    try check(
         WeatherService.extractWeatherQuery(from: "Should I bring an umbrella outside?", defaultCity: "Madison") == "Madison",
         "Home city fallback"
     )
@@ -133,16 +177,13 @@ func runAllTests() throws {
     passed += 1
     print("[PASS] test_chat_client_sse_and_think_strip")
 
-    // 7. Default model catalog presets (LFM & Ministral defaults, plus custom GGUF support)
-    try check(ModelCatalog.presets.count == 3, "Expected 3 default model presets")
-    try check(ModelCatalog.presets.allSatisfy(\.recommendedFor8GB), "Default presets must be 8 GB compatible")
-    try check(ModelCatalog.preset(for: "fast").fileName == "LFM2.5-1.2B-Instruct-Q4_K_M.gguf", "Fast default uses LFM2.5-1.2B")
-    try check(ModelCatalog.preset(for: "balanced").fileName == "LFM2-2.6B-Q4_K_M.gguf", "Balanced default uses LFM2-2.6B")
-    try check(ModelCatalog.preset(for: "capable").fileName == "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf", "Capable default uses Ministral-3-3B")
-    let customModel = tmpDir.appendingPathComponent("custom-model.gguf")
-    try Data("gguf".utf8).write(to: customModel)
-    let customPrefs = UserPreferences(selectedModelId: "custom", customModelPath: customModel.path)
-    try check(ModelCatalog.activeModelURL(for: customPrefs) == customModel, "Any custom .gguf file can be selected")
+    // 7. Unified Ecco Omni model catalog preset (LFM3-Omni-2B + multimodal projector)
+    try check(ModelCatalog.presets.count == 1, "Expected unified single Ecco Omni model preset")
+    try check(ModelCatalog.presets.allSatisfy(\.recommendedFor8GB), "Default preset must be 8 GB compatible")
+    try check(ModelCatalog.omniPreset.id == "omni", "Unified preset id is omni")
+    try check(ModelCatalog.omniPreset.fileName == "LFM3-Omni-2B-Q4_K_M.gguf", "Omni uses LFM3-Omni-2B-Q4_K_M.gguf")
+    try check(ModelCatalog.omniPreset.mmprojFileName == "mmproj-LFM3-Omni-2B-Q8_0.gguf", "Omni includes mmproj-LFM3-Omni-2B-Q8_0.gguf")
+    try check(ModelCatalog.mmprojURL(for: ModelCatalog.omniPreset)?.lastPathComponent == "mmproj-LFM3-Omni-2B-Q8_0.gguf", "mmprojURL resolves cleanly")
     passed += 1
     print("[PASS] test_default_model_catalog_presets")
 
@@ -250,6 +291,24 @@ func runAllTests() throws {
             summary: "Organize websites in tabs and tab groups in Safari.",
             keywords: ["safari", "tabs", "shortcuts"],
             body: "Press Command-T to open a new tab in Safari."
+        ),
+        MacHelpArticle(
+            id: "4",
+            title: "Export photos, videos, slideshows, and memories on Mac",
+            bookName: "Photos Guide",
+            bookIdentifier: "com.apple.photos.help*10.0",
+            summary: "Export photos from the Photos app onto your desktop or a folder.",
+            keywords: ["photos", "export", "desktop"],
+            body: "Select a photo in Photos, then drag it to your Desktop or choose File > Export."
+        ),
+        MacHelpArticle(
+            id: "5",
+            title: "Perform quick actions in the Finder on Mac",
+            bookName: "Mac User Guide",
+            bookIdentifier: "com.apple.machelp*15.2",
+            summary: "Quickly find a file on your Mac desktop or in Finder.",
+            keywords: ["finder", "desktop", "actions"],
+            body: "Open Finder from the Dock to browse files on your Mac."
         )
     ]
     let mockManual = MacManualService(articles: mockArticles)
@@ -263,14 +322,42 @@ func runAllTests() throws {
     let safariResults = mockManual.search(query: "How do I open tabs in Safari?")
     try check(safariResults.first?.bookName == "Safari Guide", "App-specific query boosts Safari Guide")
 
+    let singularPhotoResults = mockManual.search(query: "How do I find a photo on my Mac and move it onto my desktop?")
+    try check(singularPhotoResults.first?.bookName == "Photos Guide", "Singular photo query boosts Photos Guide over Mac User Guide")
+
     let manualMsgs = PromptComposer.buildMessages(
         history: [],
         latestUserText: "How do I take a screenshot?",
         preferences: prefs,
-        macHelpArticles: ssResults
+        macHelpArticles: ssResults,
+        includeMacContext: true
     )
     try check(manualMsgs[1]["content"]?.contains("[Local Mac User Guide Context") == true, "PromptComposer injects Mac User Guide context")
     try check(manualMsgs[1]["content"]?.contains("Shift-Command-5") == true, "PromptComposer includes article body")
+
+    let verboseOldReply = "To find a photo in Finder, follow these outdated steps: " + String(repeating: "Click Finder and browse folders. ", count: 10)
+    let multiTurnHistory = [
+        ChatMessage(role: .user, content: "How do I find a photo?"),
+        ChatMessage(role: .assistant, content: verboseOldReply)
+    ]
+    let compactedMsgs = PromptComposer.buildMessages(
+        history: multiTurnHistory,
+        latestUserText: "How do I export from the Photos app?",
+        preferences: prefs,
+        macHelpArticles: singularPhotoResults,
+        includeMacContext: true
+    )
+    try check(compactedMsgs[1]["content"] == "How do I find a photo?", "PromptComposer preserves prior user turns verbatim")
+    try check(compactedMsgs[2]["content"]?.contains("[earlier details omitted]") == true, "PromptComposer compacts verbose prior assistant turns when fresh grounded context arrives")
+
+    let ungroundedMsgs = PromptComposer.buildMessages(
+        history: multiTurnHistory,
+        latestUserText: "Tell me more about that.",
+        preferences: prefs,
+        macHelpArticles: [],
+        includeMacContext: false
+    )
+    try check(ungroundedMsgs[2]["content"] == verboseOldReply, "PromptComposer preserves latest assistant turn intact when no fresh grounded context is injected")
 
     // ChatMessage backwards compatibility
     let legacyJSON = """
@@ -518,6 +605,501 @@ func runAllTests() throws {
     try check(!olderLabel.isEmpty && !olderLabel.hasSuffix("ago"), "Older dates format as short calendar date")
     passed += 1
     print("[PASS] test_appearance_preferences_and_relative_time")
+
+    // 13. Rich Weather decoding (hourly, 7-day precip/UV, feels-like, humidity, wind, night symbols) + legacy compatibility
+    let richWeatherJSON = """
+    {
+      "current": {
+        "time": "2026-12-14T20:15",
+        "temperature_2m": 34.4,
+        "apparent_temperature": 25.6,
+        "relative_humidity_2m": 82,
+        "wind_speed_10m": 12.7,
+        "weather_code": 0,
+        "is_day": 0
+      },
+      "hourly": {
+        "time": ["2026-12-14T19:00", "2026-12-14T20:00", "2026-12-14T21:00", "2026-12-14T22:00"],
+        "temperature_2m": [36.0, 34.4, 33.1, 31.8],
+        "weather_code": [0, 0, 2, 61],
+        "precipitation_probability": [5, 10, 25, 65],
+        "is_day": [0, 0, 0, 0]
+      },
+      "daily": {
+        "time": ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"],
+        "temperature_2m_max": [40.2, 38.0, 42.5, 44.0, 46.1, 41.3, 39.8],
+        "temperature_2m_min": [28.1, 25.0, 29.4, 31.2, 33.0, 28.5, 24.1],
+        "precipitation_probability_max": [20, 60, 10, 5, 15, 45, 70],
+        "uv_index_max": [2.4, 1.8, 3.1, 3.2, 3.5, 2.0, 1.5],
+        "weather_code": [0, 61, 1, 0, 2, 71, 61]
+      }
+    }
+    """.data(using: .utf8)!
+    let richWeather = try WeatherService.decodeForecast(data: richWeatherJSON, locationName: "Chicago, Illinois", latitude: 41.8781, longitude: -87.6298)
+    try check(richWeather.isDay == false && richWeather.sfSymbol == "moon.stars.fill", "Night clear sky maps to moon.stars.fill")
+    try check(richWeather.feelsLikeF == 26 && richWeather.humidityPercent == 82 && richWeather.windMph == 13, "Feels like, humidity, wind decoded")
+    try check(richWeather.uvIndex == 2.4 && richWeather.dailyForecast.count == 7, "7-day forecast and UV decoded")
+    try check(richWeather.dailyForecast[1].precipChance == 60, "Daily precip probability decoded")
+    try check(richWeather.hourlyForecast.count == 3 && richWeather.hourlyForecast[0].hourLabel == "Now", "Hourly strip starts at current hour")
+    try check(richWeather.hourlyForecast[2].precipChance == 65, "Hourly precip probability decoded")
+
+    let legacyWeatherJSON = """
+    {
+      "locationName": "Madison",
+      "temperatureF": 50,
+      "conditionText": "Sunny",
+      "sfSymbol": "sun.max.fill",
+      "highF": 55,
+      "lowF": 40,
+      "dailyForecast": [{"dateISO":"2026-12-14","dayLabel":"Today","sfSymbol":"sun.max.fill","highF":55,"lowF":40}],
+      "fetchedAt": 0
+    }
+    """.data(using: .utf8)!
+    let legacyWeatherDecoded = try decoder.decode(WeatherSnapshot.self, from: legacyWeatherJSON)
+    try check(legacyWeatherDecoded.hourlyForecast.isEmpty && legacyWeatherDecoded.isDay == true && legacyWeatherDecoded.feelsLikeF == nil, "Legacy WeatherSnapshot JSON decodes cleanly")
+    passed += 1
+    print("[PASS] test_rich_weather_and_backward_compat")
+
+    // 14. Trip map data: coordinates, downsampling, milestones, routeSource, and backward compatibility
+    let rawRoute = (0..<250).map { i in
+        TripCoordinate(latitude: 41.8781 - Double(i) * 0.01, longitude: -87.6298 - Double(i) * 0.07)
+    }
+    let sampledRoute = TripService.downsampleCoordinates(rawRoute, maxPoints: 100)
+    try check(sampledRoute.count == 100 && sampledRoute.first == rawRoute.first && sampledRoute.last == rawRoute.last, "Downsample caps at 100 points and preserves endpoints")
+
+    let chicago = TripService.resolveBuiltInPlace("Chicago")!
+    let denver = TripService.resolveBuiltInPlace("Denver")!
+    let mappedTrip = TripService.buildSnapshot(
+        origin: chicago,
+        destination: denver,
+        osrmDistanceMeters: 1_617_554,
+        osrmDurationSeconds: 63_931,
+        osrmNoRoute: false,
+        routeCoordinates: sampledRoute,
+        routeSource: "Apple Maps"
+    )
+    try check(mappedTrip.originCoordinate != nil && mappedTrip.destinationCoordinate != nil, "Origin/destination coordinates populated")
+    try check(mappedTrip.routeCoordinates.count == 100 && mappedTrip.routeSource == "Apple Maps", "Route polyline and source populated")
+    try check((mappedTrip.recommendedDrivingDays ?? 0) >= 2 && mappedTrip.milestones.count == (mappedTrip.recommendedDrivingDays! - 1), "Multi-day milestones generated")
+
+    let tripMsgMapEncoded = try JSONEncoder().encode(ChatMessage(role: .assistant, content: "Route", trip: mappedTrip))
+    let tripMsgMapDecoded = try decoder.decode(ChatMessage.self, from: tripMsgMapEncoded)
+    try check(tripMsgMapDecoded.trip?.routeCoordinates.count == 100 && tripMsgMapDecoded.trip?.milestones.count == mappedTrip.milestones.count, "TripSnapshot map fields round-trip")
+
+    let legacyTripJSON = """
+    {
+      "originName":"Chicago, IL","destinationName":"Denver, CO","originIsRegion":false,"destinationIsRegion":false,
+      "airDistanceMiles":920,"drivingDistanceMiles":1005,"drivingDistanceKm":1618,"drivingDurationMinutes":900,
+      "isDrivable":true,"isEstimated":false,"estimatedFlightMinutes":140,"recommendedDrivingDays":2,
+      "recommendedMode":"Fly (or 2-day road trip)","fetchedAt":0
+    }
+    """.data(using: .utf8)!
+    let legacyTripDecoded = try decoder.decode(TripSnapshot.self, from: legacyTripJSON)
+    try check(legacyTripDecoded.routeCoordinates.isEmpty && legacyTripDecoded.originCoordinate == nil, "Legacy TripSnapshot JSON decodes cleanly")
+    passed += 1
+    print("[PASS] test_trip_map_data_and_compat")
+
+    // 15. StockService query extraction, Yahoo chart decoding, PromptComposer, and ChatMessage compatibility
+    try check(StockService.extractStockQuery(from: "How is Apple stock ($AAPL) doing today?") == "AAPL", "Dollar ticker extracted")
+    try check(StockService.extractStockQuery(from: "What is Nvidia's stock price?") == "NVDA", "Built-in company mapped to NVDA")
+    try check(StockService.extractStockQuery(from: "How is the S&P 500 doing?") == "^GSPC", "Built-in index mapped to ^GSPC")
+    try check(StockService.extractStockQuery(from: "What is Rivian stock trading at?") == "Rivian", "Unknown company extracted cleanly")
+    try check(StockService.extractStockQuery(from: "How do I make chicken stock from scratch?") == nil, "Negative: chicken stock")
+    try check(StockService.extractStockQuery(from: "Is the new iPhone out of stock?") == nil, "Negative: out of stock")
+    try check(StockService.shouldSupplementWithWebSearch(for: "Why is NVDA stock down today?"), "News cue triggers web search supplement")
+    try check(!StockService.shouldSupplementWithWebSearch(for: "What is Apple's stock price?"), "Plain quote does not force web search")
+
+    let sampleChartJSON = """
+    {
+      "chart": {
+        "result": [{
+          "meta": {
+            "currency": "USD",
+            "symbol": "AAPL",
+            "shortName": "Apple Inc.",
+            "fullExchangeName": "NasdaqGS",
+            "regularMarketPrice": 332.67,
+            "chartPreviousClose": 356.27,
+            "regularMarketDayHigh": 340.46,
+            "regularMarketDayLow": 331.28,
+            "regularMarketVolume": 46435656,
+            "fiftyTwoWeekHigh": 360.83,
+            "fiftyTwoWeekLow": 243.42
+          },
+          "indicators": {
+            "quote": [{
+              "close": [350.0, 341.43, 338.65, 332.67]
+            }]
+          }
+        }]
+      }
+    }
+    """.data(using: .utf8)!
+    let stockSnap = try StockService.decodeChart(data: sampleChartJSON, fallbackSymbol: "AAPL")
+    try check(stockSnap.symbol == "AAPL" && stockSnap.companyName == "Apple Inc.", "Stock symbol & name decoded")
+    try check(abs(stockSnap.previousClose - 338.65) < 0.01, "Uses prior daily close (338.65), not 1M chartPreviousClose (356.27)")
+    try check(stockSnap.change < 0 && abs(stockSnap.change - (332.67 - 338.65)) < 0.02, "Daily dollar change accurate")
+    try check(stockSnap.recentCloses.count == 4 && stockSnap.formattedVolume == "46.44M", "Sparkline closes & formatted volume")
+
+    let stockMsgs = PromptComposer.buildMessages(
+        history: [],
+        latestUserText: "How is Apple stock doing?",
+        preferences: prefs,
+        stock: stockSnap
+    )
+    try check(stockMsgs[1]["content"]?.contains("[Live Stock Quote]") == true && stockMsgs[1]["content"]?.contains("$332.67") == true, "PromptComposer injects Live Stock Quote")
+
+    let stockMsgEncoded = try JSONEncoder().encode(ChatMessage(role: .assistant, content: "Quote", stock: stockSnap))
+    let stockMsgDecoded = try decoder.decode(ChatMessage.self, from: stockMsgEncoded)
+    try check(stockMsgDecoded.stock?.symbol == "AAPL" && legacyMsg.stock == nil, "ChatMessage stock round-trips and legacy decodes nil")
+    passed += 1
+    print("[PASS] test_stock_service_and_prompt")
+
+    // 16. WebSearchService query extraction, DuckDuckGo HTML parsing, preferences, PromptComposer, and ChatMessage compatibility
+    try check(WebSearchService.extractSearchQuery(from: "Search the web for Swift 6 concurrency changes") == "Swift 6 concurrency changes", "Explicit web search prefix stripped")
+    try check(WebSearchService.extractSearchQuery(from: "What happened in the latest news about SpaceX?") != nil, "Freshness cue triggers web search")
+    try check(WebSearchService.extractSearchQuery(from: "Summarize this PDF", hasAttachedDocuments: true) == nil, "Document summary does not trigger web search")
+    try check(WebSearchService.extractSearchQuery(from: "How do I bake sourdough bread?") == nil, "Evergreen cooking question does not trigger web search")
+
+    let sampleDDGHTML = """
+    <div class="result">
+      <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Ffinance.yahoo.com%2Fquote%2FAAPL%2Fnews%2F&amp;rut=123">Apple Inc. (AAPL) Latest Stock News &amp; Headlines</a>
+      <a class="result__snippet" href="#">Get the latest Apple Inc. (AAPL) news &amp; headlines.</a>
+    </div>
+    <div class="result">
+      <a class="result__a" href="https://duckduckgo.com/y.js?ad_domain=example.com">Sponsored Ad Link</a>
+      <div class="result__snippet">Ad snippet</div>
+    </div>
+    <div class="result">
+      <a class="result__a" href="https://investor.apple.com/news/">Apple Investor Newsroom &#x27;26</a>
+      <div class="result__snippet">Official Apple press releases &amp; earnings reports.</div>
+    </div>
+    """
+    let parsedWeb = WebSearchService.parseDuckDuckGoHTML(sampleDDGHTML, limit: 5)
+    try check(parsedWeb.count == 2, "Skips ad links and keeps 2 organic results")
+    try check(parsedWeb[0].urlString == "https://finance.yahoo.com/quote/AAPL/news/" && parsedWeb[0].domain == "finance.yahoo.com", "Unwraps DDG uddg redirect URL and strips www")
+    try check(parsedWeb[0].title.contains("& Headlines") && parsedWeb[1].title.contains("'26"), "Decodes HTML entities cleanly")
+
+    let webMsgs = PromptComposer.buildMessages(
+        history: [],
+        latestUserText: "Search the web for Apple stock news",
+        preferences: prefs,
+        webSearchQuery: "Apple stock news",
+        webResults: parsedWeb
+    )
+    try check(webMsgs[1]["content"]?.contains("[Live Web Search Results") == true && webMsgs[1]["content"]?.contains("finance.yahoo.com") == true, "PromptComposer injects Live Web Search Results")
+
+    try check(decodedLegacy.webSearchEnabled == true, "Legacy UserPreferences without webSearchEnabled defaults to true")
+    let webDisabledStore = ConversationStore(baseDir: tmpDir.appendingPathComponent("web_pref_store", isDirectory: true))
+    try webDisabledStore.savePreferences(UserPreferences(selectedModelId: "balanced", webSearchEnabled: false))
+    try check(webDisabledStore.loadPreferences().webSearchEnabled == false, "webSearchEnabled=false persists round-trip")
+
+    let webMsgEncoded = try JSONEncoder().encode(ChatMessage(role: .assistant, content: "Results", webSources: parsedWeb))
+    let webMsgDecoded = try decoder.decode(ChatMessage.self, from: webMsgEncoded)
+    try check(webMsgDecoded.webSources?.count == 2 && legacyMsg.webSources == nil, "ChatMessage webSources round-trips and legacy decodes nil")
+    passed += 1
+    print("[PASS] test_web_search_service_and_prompt")
+
+    // 17. Liquid VoiceCatalog, WAVEncoder, Multimodal PromptComposer, SpeechTextFormatter, and StreamingSpeechChunker
+    try check(decodedLegacy.voiceReplyMode == .whenSpeaking, "Legacy UserPreferences defaults voiceReplyMode to .whenSpeaking")
+    try check(decodedLegacy.selectedVoiceIdentifier == nil, "Legacy UserPreferences defaults selectedVoiceIdentifier to nil")
+    try check(decodedLegacy.voiceAutoSend == true, "Legacy UserPreferences defaults voiceAutoSend to true")
+    try check(decodedLegacy.voiceVerboseMode == false, "Legacy UserPreferences defaults voiceVerboseMode to false")
+
+    let voiceStore = ConversationStore(baseDir: tmpDir.appendingPathComponent("voice_pref_store", isDirectory: true))
+    try voiceStore.savePreferences(UserPreferences(
+        selectedModelId: "omni",
+        voiceReplyMode: .always,
+        selectedVoiceIdentifier: "male",
+        voiceAutoSend: false,
+        voiceVerboseMode: true
+    ))
+    let loadedVoicePrefs = voiceStore.loadPreferences()
+    try check(loadedVoicePrefs.voiceReplyMode == .always, "voiceReplyMode persists round-trip")
+    try check(loadedVoicePrefs.selectedVoiceIdentifier == "male", "selectedVoiceIdentifier persists round-trip")
+    try check(loadedVoicePrefs.voiceAutoSend == false, "voiceAutoSend persists round-trip")
+    try check(loadedVoicePrefs.voiceVerboseMode == true, "voiceVerboseMode persists round-trip")
+
+    let liquidDefaults = VoiceCatalog.defaultVoices
+    try check(liquidDefaults.map(\.id) == ["female", "male"], "Liquid VoiceCatalog defaults to female and male")
+    let serverVoices = VoiceCatalog.voices(fromServerIDs: ["female", "male", "warm_narrator"])
+    try check(serverVoices.count == 3 && serverVoices[2].name == "Ecco · Warm Narrator", "Server voice IDs map cleanly")
+    let legacyAppleMigrated = VoiceCatalog.resolvedVoice(selectedIdentifier: "com.apple.voice.premium.en-US.Ava", available: liquidDefaults)
+    try check(legacyAppleMigrated.id == "female", "Legacy Apple voice identifier cleanly resolves to Liquid female")
+    let maleSelected = VoiceCatalog.resolvedVoice(selectedIdentifier: "male", available: liquidDefaults)
+    try check(maleSelected.id == "male", "Selected Liquid voice resolves accurately")
+
+    // WAVEncoder header + PCM16 byte count verification
+    let wavData = WAVEncoder.encodeFloatMono(samples: [0.0, 0.5, -0.5, 1.0], sampleRate: 16_000)
+    try check(wavData.count == 44 + 8, "WAVEncoder produces 44-byte header + 2 bytes per sample")
+    try check(String(data: wavData.subdata(in: 0..<4), encoding: .ascii) == "RIFF", "WAV starts with RIFF")
+    try check(String(data: wavData.subdata(in: 8..<12), encoding: .ascii) == "WAVE", "WAV includes WAVE chunk")
+
+    // Multimodal image prompt + ChatMessage imageNames compatibility
+    let sampleImg = AttachedImage(fileName: "photo.jpg", mimeType: "image/jpeg", base64Data: "AAAA", width: 100, height: 100)
+    let mmMsgs = PromptComposer.buildMultimodalMessages(
+        history: [],
+        latestUserText: "What is in this photo?",
+        preferences: prefs,
+        images: [sampleImg]
+    )
+    if let parts = mmMsgs.last?["content"] as? [[String: Any]] {
+        try check(parts.count == 2 && (parts[0]["type"] as? String) == "image_url" && (parts[1]["type"] as? String) == "text", "Multimodal message embeds image_url and text parts")
+    } else {
+        try check(false, "Expected multimodal array content when images attached")
+    }
+    let imgMsgEncoded = try JSONEncoder().encode(ChatMessage(role: .user, content: "Check this", imageNames: ["photo.jpg"]))
+    let imgMsgDecoded = try decoder.decode(ChatMessage.self, from: imgMsgEncoded)
+    try check(imgMsgDecoded.imageNames == ["photo.jpg"] && legacyMsg.imageNames.isEmpty, "ChatMessage imageNames round-trips and legacy decodes empty")
+
+    let sampleMarkdown = """
+    ### Tonight's Forecast
+    - **Temperature:** `58°F` with light breeze.
+    - Check [Apple Weather](https://weather.apple.com) or https://example.com for radar.
+
+    | Day | High |
+    | --- | --- |
+    | Mon | 62°F |
+
+    ```swift
+    let x = 42
+    ```
+    Enjoy your evening!
+    """
+    let spoken = SpeechTextFormatter.spokenText(from: sampleMarkdown)
+    try check(!spoken.contains("###") && !spoken.contains("**") && !spoken.contains("`"), "Spoken text strips markdown headings, bold, and backticks")
+    try check(!spoken.contains("https://"), "Spoken text strips URLs")
+    try check(spoken.contains("Apple Weather"), "Spoken text keeps markdown link label")
+    try check(spoken.contains("Code snippet shown in chat."), "Spoken text replaces fenced code block with spoken summary")
+    try check(!spoken.contains("let x = 42"), "Spoken text omits raw code inside fences")
+    try check(spoken.contains("Mon, sixty-two degrees."), "Spoken text formats table row and spells out °F cleanly")
+
+    let shortcutNormalized = SpeechTextFormatter.spokenText(from: "Press ⌘C · 72°F")
+    try check(shortcutNormalized.contains("Command C") && shortcutNormalized.contains("seventy-two degrees"), "Neural TTS normalization expands Command symbol and spells out degrees")
+
+    let shortSummary = SpeechTextFormatter.spokenSummary(from: "It's 68°F and sunny today.")
+    try check(shortSummary == "It's sixty-eight degrees and sunny today.", "Short reply speaks directly without suffix")
+
+    let nyWeather = "Today in New York is rainy and cool. It's 59°F with a high of 63°F and a low of 47°F. The humidity is 94% and it's feeling like 51°F. Wind is 24 mph with a max UV index of 2."
+    let nySpoken = SpeechTextFormatter.spokenText(from: nyWeather)
+    try check(nySpoken.contains("fifty-nine degrees") && nySpoken.contains("sixty-three degrees") && nySpoken.contains("forty-seven degrees") && nySpoken.contains("fifty-one degrees"), "Normalizes all temperatures to plain spelled-out degrees")
+    try check(nySpoken.contains("ninety-four percent") && nySpoken.contains("twenty-four miles per hour") && nySpoken.contains("U V index of two"), "Expands %, mph, UV, and integers for clear speech")
+    try check(!nySpoken.contains("°") && !nySpoken.contains("%") && !nySpoken.contains("mph") && !nySpoken.contains("Fahrenheit"), "Removes raw weather symbols")
+
+    let seattleWeather = "Today in Seattle is 48°F and cloudy. The high is 52°F and the low is 45°F, with 97% chance of precipitation. It feels like 41°F and humidity is 78%."
+    let seattleSpoken = SpeechTextFormatter.spokenText(from: seattleWeather)
+    try check(seattleSpoken.contains("forty-eight degrees") && seattleSpoken.contains("fifty-two degrees") && seattleSpoken.contains("forty-five degrees") && seattleSpoken.contains("ninety-seven percent") && seattleSpoken.contains("forty-one degrees") && seattleSpoken.contains("seventy-eight percent"), "Spells out all Seattle weather numbers clearly")
+    try check(!seattleSpoken.contains(where: \.isNumber), "Seattle spoken text leaves zero raw ASCII digits")
+
+    let techNormalized = SpeechTextFormatter.spokenText(from: "Choose Share → Send to Finder or File > Export as .jpg or .png by 7:30 PM or 7:00 AM. Temp is -5°F, pi is 3.14 in 2026.")
+    try check(techNormalized.contains("Share, then Send to Finder") && techNormalized.contains("File, then Export"), "Expands menu arrows cleanly")
+    try check(techNormalized.contains("JPEG") && techNormalized.contains("P N G"), "Expands common file extensions")
+    try check(techNormalized.contains("seven thirty P M") && techNormalized.contains("seven A M"), "Spells out clock times")
+    try check(techNormalized.contains("minus five degrees") && techNormalized.contains("three point one four") && techNormalized.contains("twenty twenty-six"), "Spells out negative temps, decimals, and years")
+
+    try check(!ChatClient.shouldGenerateLLMSummary(for: "Sure, happy to help!"), "Short reply skips extra LLM summary call")
+    try check(!ChatClient.shouldGenerateLLMSummary(for: seattleWeather), "Short single-paragraph Seattle weather skips extra summary roundtrip")
+    try check(ChatClient.shouldGenerateLLMSummary(for: nyWeather), "Longer multi-metric reply triggers true LLM summary")
+    let cleanedSummary = ChatClient.cleanGeneratedSpokenSummary("\"It's rainy and cool in New York around 59°F with 94% humidity and 24 mph wind.\"")
+    try check(cleanedSummary == "It's rainy and cool in New York around fifty-nine degrees with ninety-four percent humidity and twenty-four miles per hour wind.", "cleanGeneratedSpokenSummary strips quotes and spells out units")
+
+    let fastChunks = SpeechTextFormatter.splitIntoSpokenChunks("First sentence here. Second sentence follows quickly.", maxChunkLength: 170, firstChunkMaxLength: 95)
+    try check(fastChunks.count == 2 && fastChunks[0] == "First sentence here.", "firstChunkMaxLength emits sentence 1 immediately for faster first audio")
+
+    let longReplyMarkdown = """
+    ### Weekend Trip Overview
+    The drive from Dallas to Austin takes about 3 hours and 10 minutes along I-35.
+
+    - Stop in Waco for lunch and coffee before continuing south.
+    - Check Zilker Park and Barton Springs in the afternoon when temperatures warm up to 78°F.
+    - Reserve dinner near South Congress ahead of time because Friday nights fill up fast.
+    """
+    let longSummary = SpeechTextFormatter.spokenSummary(from: longReplyMarkdown)
+    try check(longSummary.contains("The drive from Dallas to Austin takes about three hours and ten minutes along I thirty-five."), "Summary preserves key opening sentence")
+    try check(longSummary.contains("The full details are in the chat."), "Summary cues user that full details are in chat")
+    try check(longSummary.count < SpeechTextFormatter.spokenText(from: longReplyMarkdown).count, "Summary is shorter than full spoken text")
+
+    let austinPlacesMarkdown = """
+    Here are some restaurants near Austin, TX that you can check on Apple Maps:
+    - **Roaring Fork** — 701 Congress Ave, Austin, TX · +1 (512) 287-8011
+    - **Arriba Abajo** — 506 San Jacinto Blvd, Austin, TX · +1 (737) 787-1234
+    - **Caroline** — 621 Congress Ave, Austin, TX · +1 (512) 982-6766
+    - **Corner Restaurant** — 110 E 2nd St, Austin, TX · +1 (512) 608-4488
+    - **Perry's Steakhouse & Grille** — 114 W 7th St, Austin, TX · +1 (512) 474-6300
+    - **Red Ash** — 303 Colorado St, Austin, TX · +1 (512) 379-2906
+    Let me know if you'd like help finding something specific!
+    """
+    let austinSummary = SpeechTextFormatter.spokenSummary(from: austinPlacesMarkdown)
+    try check(austinSummary.contains("Austin, Texas") && austinSummary.contains("Roaring Fork") && austinSummary.contains("Arriba Abajo") && austinSummary.contains("Caroline"), "List summary names top places clearly")
+    try check(austinSummary.contains("in the chat."), "List summary directs user to chat for full details")
+    try check(!austinSummary.contains("701") && !austinSummary.contains("512") && !austinSummary.contains("287") && !austinSummary.contains("Blvd") && !austinSummary.contains("Ave"), "List summary omits raw street addresses and phone numbers")
+
+    let austinFullSpoken = SpeechTextFormatter.spokenText(from: austinPlacesMarkdown)
+    try check(austinFullSpoken.contains("Avenue") && austinFullSpoken.contains("Boulevard"), "Full Read All expands Ave and Blvd")
+    try check(austinFullSpoken.contains("one hundred ten East second Street") && austinFullSpoken.contains("one hundred fourteen West seventh Street") && austinFullSpoken.contains("three hundred three Colorado Street"), "Full Read All spells out numbers, compass directionals, ordinals, and Street")
+    try check(austinFullSpoken.contains("Austin, Texas") && !austinFullSpoken.contains(", TX"), "Full Read All expands state code TX to Texas")
+    try check(!austinFullSpoken.contains("512") && !austinFullSpoken.contains("287-8011"), "Full Read All strips phone numbers")
+    try check(SpeechTextFormatter.spokenText(from: "St. Louis, MO · 120 Main St").contains("St. Louis"), "St. Louis stays intact while Main St expands")
+
+    var chunker = StreamingSpeechChunker(minimumChunkCharacters: 15)
+    let streamSteps = [
+        "Apple closed at $332.",
+        "Apple closed at $332.67 today. Dr.",
+        "Apple closed at $332.67 today. Dr. Smith checked the forecast! It looks ",
+        "Apple closed at $332.67 today. Dr. Smith checked the forecast! It looks sunny.\n\n```python\nprint(1",
+        "Apple closed at $332.67 today. Dr. Smith checked the forecast! It looks sunny.\n\n```python\nprint(1)\n```\nHave a great day"
+    ]
+    var emittedChunks: [String] = []
+    for step in streamSteps {
+        emittedChunks.append(contentsOf: chunker.consume(fullMarkdown: step))
+    }
+    emittedChunks.append(contentsOf: chunker.flush(fullMarkdown: streamSteps.last!))
+    let joinedSpoken = emittedChunks.joined(separator: " ")
+    try check(emittedChunks.count >= 3, "StreamingSpeechChunker emits incremental sentence chunks during streaming")
+    try check(!emittedChunks[0].hasSuffix("$332."), "Does not split inside decimal $332.67")
+    try check(joinedSpoken.contains("Apple closed at three hundred thirty-two dollars and sixty-seven cents today."), "Preserves decimal price in spelled-out currency form")
+    try check(joinedSpoken.contains("Dr. Smith checked the forecast!"), "Does not split on Dr. abbreviation")
+    try check(joinedSpoken.contains("Code snippet shown in chat."), "Emits code fence summary once closed")
+    try check(joinedSpoken.contains("Have a great day"), "Flushes trailing sentence on completion")
+    passed += 1
+    print("[PASS] test_voice_catalog_preferences_and_speech_formatter")
+
+    // 18. LlamaRuntimeManager 8 GB memory arguments, mmproj flags, and safe orphaned PID reaping
+    let args8GB = LlamaRuntimeManager.runtimeArguments(
+        modelPath: "/tmp/model.gguf",
+        mmprojPath: "/tmp/mmproj.gguf",
+        port: 8080,
+        physicalMemoryBytes: 8_589_934_592
+    )
+    try check(args8GB.contains("-mm") && args8GB.contains("/tmp/mmproj.gguf"), "Runtime passes mmproj path")
+    try check(args8GB.contains("--reasoning") && args8GB.contains("off"), "Runtime disables reasoning tags for LFM3-Omni")
+    try check(args8GB.contains("--tts-lang") && args8GB.contains("--tts-voice"), "Runtime sets TTS flags")
+    try check(args8GB.contains("-np") && args8GB.contains("1"), "Runtime pins single server slot (-np 1)")
+    try check(LlamaRuntimeManager.contextLength(forPhysicalMemoryBytes: 8_589_934_592) == 8192, "8 GB Mac defaults to 8192 context")
+    try check(args8GB.contains("-c") && args8GB.contains("8192"), "8 GB Mac sets context to 8192")
+    try check(args8GB.contains("-fa") && args8GB.contains("on"), "Runtime enables Flash Attention")
+    try check(args8GB.contains("-ctk") && args8GB.contains("q8_0") && args8GB.contains("-ctv"), "Runtime quantizes KV cache to q8_0")
+    try check(args8GB.contains("-b") && args8GB.contains("512") && args8GB.contains("-ub") && args8GB.contains("256"), "Runtime caps Metal batch scratch buffers")
+
+    let args16GB = LlamaRuntimeManager.runtimeArguments(
+        modelPath: "/tmp/model.gguf",
+        mmprojPath: nil,
+        port: 8080,
+        physicalMemoryBytes: 17_179_869_184
+    )
+    try check(LlamaRuntimeManager.contextLength(forPhysicalMemoryBytes: 17_179_869_184) == 16384, "16 GB+ Mac defaults to 16384 context")
+    try check(args16GB.contains("-c") && args16GB.contains("16384"), "16 GB+ Mac uses 16384 context")
+    try check(args16GB.contains("-np") && args16GB.contains("1"), "16 GB+ Mac still uses single server slot")
+
+    let testPIDFile = tmpDir.appendingPathComponent("runtime.pid")
+    try "\(ProcessInfo.processInfo.processIdentifier)\n".write(to: testPIDFile, atomically: true, encoding: .utf8)
+    LlamaRuntimeManager.reapOrphanedRuntime(pidFileURL: testPIDFile)
+    try check(!FileManager.default.fileExists(atPath: testPIDFile.path), "Non-llama-server stale PID file is removed without killing unrelated process")
+    passed += 1
+    print("[PASS] test_llama_runtime_memory_args_and_pid_tracking")
+
+    // 19. Context budgeting, water-fill document clipping, and overflow error parsing/recovery
+    let smallClip = DocumentExtractor.clipText(String(repeating: "X", count: 500), maxChars: 50)
+    try check(smallClip.wasTruncated && smallClip.clipped.count <= 50, "clipText respects small maxChars strictly")
+
+    let largeSource = String(repeating: "H", count: 14_000) + String(repeating: "T", count: 8_000)
+    let largeClip = DocumentExtractor.clipText(largeSource, maxChars: 16_000)
+    try check(largeClip.wasTruncated && largeClip.clipped.count <= 16_000, "clipText respects 16000 maxChars strictly")
+    try check(largeClip.clipped.hasPrefix(String(repeating: "H", count: 9_000)), "clipText keeps ~2/3 head instead of capping at 6000")
+    try check(largeClip.clipped.hasSuffix(String(repeating: "T", count: 4_000)), "clipText keeps ~1/3 tail")
+
+    let longHistory: [ChatMessage] = (1...6).flatMap { turn in
+        [
+            ChatMessage(role: .user, content: "Older question \(turn): " + String(repeating: "word ", count: 80)),
+            ChatMessage(role: .assistant, content: "Older answer \(turn): " + String(repeating: "reply ", count: 80))
+        ]
+    }
+    let largePDFDoc = AttachedDocument(
+        fileName: "statement.pdf",
+        pageCount: 12,
+        extractedText: String(repeating: "Section A 1234.56 ", count: 780),
+        charCount: 14_040,
+        wasTruncated: false
+    )
+    let budgetedMsgs = PromptComposer.buildMultimodalMessages(
+        history: longHistory,
+        latestUserText: "Summarize this PDF",
+        preferences: prefs,
+        documents: [largePDFDoc],
+        maxContextTokens: 3072
+    )
+    let budgetedTokens = PromptComposer.estimateMessageTokens(budgetedMsgs)
+    try check(budgetedTokens <= 3072 - 768, "Budgeted prompt stays within 3072 - 768 output reserve (got \(budgetedTokens))")
+    let finalUserMsg = budgetedMsgs.last?["content"] as? String ?? ""
+    try check(finalUserMsg.contains("statement.pdf") && finalUserMsg.contains("[excerpt]"), "Large PDF is marked [excerpt] when clipped to fit")
+    try check(!budgetedMsgs.contains { ($0["content"] as? String)?.contains("Older question 1:") == true }, "Oldest history turns are dropped before clipping document")
+
+    let shortNote = AttachedDocument(
+        fileName: "note.txt",
+        pageCount: nil,
+        extractedText: "Remember to check the total due date on page 1.",
+        charCount: 49,
+        wasTruncated: false
+    )
+    let hugePDF = AttachedDocument(
+        fileName: "manual.pdf",
+        pageCount: 30,
+        extractedText: String(repeating: "Paragraph detail 98765. ", count: 850),
+        charCount: 20_400,
+        wasTruncated: false
+    )
+    let multiDocMsgs = PromptComposer.buildMultimodalMessages(
+        history: [],
+        latestUserText: "Compare both files",
+        preferences: prefs,
+        documents: [shortNote, hugePDF],
+        maxContextTokens: 4096
+    )
+    let multiDocUser = multiDocMsgs.last?["content"] as? String ?? ""
+    try check(PromptComposer.estimateMessageTokens(multiDocMsgs) <= 4096 - 768, "Multi-doc prompt fits within 4096 - 768")
+    try check(multiDocUser.contains("Remember to check the total due date on page 1."), "Water-fill keeps short document intact")
+    try check(multiDocUser.contains("manual.pdf (30 pages) [excerpt]"), "Water-fill clips only the huge document")
+
+    let sampleImages = [
+        AttachedImage(fileName: "page1.jpg", base64Data: "AAAA", width: 800, height: 600),
+        AttachedImage(fileName: "page2.jpg", base64Data: "BBBB", width: 800, height: 600)
+    ]
+    let multimodalMsgs = PromptComposer.buildMultimodalMessages(
+        history: [],
+        latestUserText: "What do these show?",
+        preferences: prefs,
+        documents: [hugePDF],
+        images: sampleImages,
+        maxContextTokens: 4096
+    )
+    try check(PromptComposer.estimateMessageTokens(multimodalMsgs) <= 4096 - 768, "Multimodal prompt with 2 images + PDF fits within 4096 - 768")
+
+    let giantUserText = String(repeating: "Pasted text block 42. ", count: 950)
+    let pastedMsgs = PromptComposer.buildMultimodalMessages(
+        history: [],
+        latestUserText: giantUserText,
+        preferences: prefs,
+        maxContextTokens: 3072
+    )
+    try check(PromptComposer.estimateMessageTokens(pastedMsgs) <= 3072 - 768, "Oversized pasted user message is clipped to fit 3072 - 768")
+
+    let serverErrorJSON = #"{"error":{"code":400,"message":"request (3501 tokens) exceeds the available context size (3072 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":3501,"n_ctx":3072}}"#
+    let parsedOverflow = ChatClient.parseContextOverflowError(from: serverErrorJSON)
+    try check(parsedOverflow?.promptTokens == 3501 && parsedOverflow?.contextTokens == 3072, "Parses llama-server context overflow JSON")
+    try check(ChatClient.parseContextOverflowError(from: #"{"error":{"code":400,"message":"bad request"}}"#) == nil, "Ignores unrelated HTTP 400 JSON")
+
+    let friendlyErr = ChatClientError.contextLengthExceeded(promptTokens: 3501, contextTokens: 3072).localizedDescription
+    try check(friendlyErr.contains("3501") && friendlyErr.contains("3072") && !friendlyErr.contains("exceed_context_size_error"), "Friendly error avoids raw JSON")
+
+    let shrunkBudget = PromptComposer.retryContextBudget(
+        currentBudget: 3072,
+        reportedPromptTokens: 3501,
+        reportedContextTokens: 3072
+    )
+    try check(shrunkBudget < 3072 && shrunkBudget >= 512, "retryContextBudget shrinks strictly below 3072 (got \(shrunkBudget))")
+
+    passed += 1
+    print("[PASS] test_context_budgeting_and_overflow_recovery")
 
     print("ALL \(passed) TESTS PASSED")
 }

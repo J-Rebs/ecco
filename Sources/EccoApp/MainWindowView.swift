@@ -157,12 +157,43 @@ struct MainWindowView: View {
             }
             .padding(.horizontal, 14)
             .padding(.top, 14)
-            .padding(.bottom, 12)
+            .padding(.bottom, 10)
+
+            HStack(spacing: 4) {
+                ForEach(AppTab.allCases) { tab in
+                    let isSelected = viewModel.activeTab == tab
+                    Button {
+                        viewModel.selectTab(tab)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: tab == .chat ? "bubble.left.and.bubble.right.fill" : "laptopcomputer")
+                                .font(.caption.weight(.semibold))
+                            Text(tab == .chat ? "Chat" : "Mac")
+                                .font(EccoTypography.bodySm.weight(isSelected ? .semibold : .medium))
+                        }
+                        .foregroundColor(isSelected ? theme.onPrimary : theme.onSurfaceVariant)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(isSelected ? theme.primary : Color.clear)
+                        .cornerRadius(EccoRadius.sm)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(theme.surfaceContainerLowest)
+            .cornerRadius(EccoRadius.regular)
+            .overlay(
+                RoundedRectangle(cornerRadius: EccoRadius.regular)
+                    .stroke(theme.outlineVariant, lineWidth: 1)
+            )
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
 
             Button {
                 viewModel.startNewChat()
             } label: {
-                Label("New Chat", systemImage: "square.and.pencil")
+                Label(viewModel.activeTab == .mac ? "New Mac Chat" : "New Chat", systemImage: "square.and.pencil")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(AzulejoPrimaryButtonStyle())
@@ -192,7 +223,7 @@ struct MainWindowView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(theme.outline)
                     .font(.caption)
-                TextField("Search chats", text: $viewModel.searchText)
+                TextField(viewModel.activeTab == .mac ? "Search Mac chats" : "Search chats", text: $viewModel.searchText)
                     .textFieldStyle(.plain)
                     .font(EccoTypography.bodySm)
                     .foregroundColor(theme.onSurface)

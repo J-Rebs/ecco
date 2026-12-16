@@ -216,25 +216,33 @@ public final class MacManualService {
         ("preferences", ["system", "settings"]),
         ("screen capture", ["screenshot"]),
         ("print screen", ["screenshot"]),
-        ("copy paste", ["clipboard", "copy", "paste"])
+        ("copy paste", ["clipboard", "copy", "paste"]),
+        ("photo", ["photos"]),
+        ("picture", ["photos"]),
+        ("pictures", ["photos"]),
+        ("onto my desktop", ["export", "desktop"]),
+        ("on my desktop", ["export", "desktop"])
     ]
 
     private static let appBookBoosts: [(term: String, bookKey: String)] = [
+        ("photo", "photos"),
+        ("picture", "photos"),
         ("safari", "safari"),
         ("mail", "mail"),
+        ("email", "mail"),
         ("preview", "preview"),
-        ("photos", "photos"),
-        ("notes", "notes"),
+        ("note", "notes"),
         ("terminal", "terminal"),
         ("calendar", "ical"),
-        ("reminders", "reminders"),
-        ("shortcuts", "shortcuts"),
-        ("passwords", "passwords"),
+        ("reminder", "reminders"),
+        ("shortcut", "shortcuts"),
+        ("password", "passwords"),
         ("disk utility", "diskutility"),
         ("activity monitor", "activitymonitor"),
         ("facetime", "facetime"),
-        ("messages", "mobilesms"),
-        ("imessage", "mobilesms")
+        ("message", "mobilesms"),
+        ("imessage", "mobilesms"),
+        ("contact", "addressbook")
     ]
 
     static func rankArticles(_ articles: [MacHelpArticle], query: String, limit: Int = 3) -> [MacHelpArticle] {
@@ -278,9 +286,9 @@ public final class MacManualService {
         guard !primaryTokens.isEmpty || !expandedTokens.isEmpty else { return [] }
 
         let cleanedPhrase = primaryTokens.joined(separator: " ")
-        let activeAppBoosts = appBookBoosts.compactMap { entry in
+        let activeAppBoosts = Array(Set(appBookBoosts.compactMap { entry in
             lowerQuery.contains(entry.term) ? entry.bookKey : nil
-        }
+        }))
 
         var scored: [(score: Int, article: MacHelpArticle)] = []
         scored.reserveCapacity(64)

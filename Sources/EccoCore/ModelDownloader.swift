@@ -12,6 +12,7 @@ public final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
     private var destinationURL: URL?
     private var progressHandler: ((DownloadProgress) -> Void)?
     private var continuation: CheckedContinuation<URL, Error>?
+    private var lastProgressEmitTime: CFAbsoluteTime = 0
     private let lock = NSLock()
 
     public func download(
@@ -25,6 +26,7 @@ public final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
             self.destinationURL = destinationURL
             self.progressHandler = onProgress
             self.continuation = cont
+            self.lastProgressEmitTime = 0
             let config = URLSessionConfiguration.default
             let sess = URLSession(configuration: config, delegate: self, delegateQueue: nil)
             self.session = sess
@@ -67,13 +69,20 @@ public final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        let now = CFAbsoluteTimeGetCurrent()
+        let isFinalChunk = totalBytesExpectedToWrite > 0 && totalBytesWritten >= totalBytesExpectedToWrite
         lock.lock()
-        let handler = progressHandler
+        let shouldEmit = isFinalChunk || (now - lastProgressEmitTime >= 0.12)
+        if shouldEmit {
+            lastProgressEmitTime = now
+        }
+        let handler = shouldEmit ? progressHandler : nil
         lock.unlock()
+        guard let handler else { return }
         let fraction = totalBytesExpectedToWrite > 0
             ? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
             : 0.0
-        handler?(DownloadProgress(
+        handler(DownloadProgress(
             fractionCompleted: min(max(fraction, 0.0), 1.0),
             downloadedBytes: totalBytesWritten,
             totalBytes: totalBytesExpectedToWrite

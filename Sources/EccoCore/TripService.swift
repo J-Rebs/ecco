@@ -1,4 +1,5 @@
 import Foundation
+import MapKit
 
 public struct TripQuery: Equatable {
     public let origin: String
@@ -411,17 +412,51 @@ public enum TripService {
             return builtIn
         }
 
-        // Tier 2: Open-Meteo Geocoding API
+        // Tier 2: Native Apple Maps (MapKit)
+        if let applePlace = await resolvePlaceWithAppleMaps(trimmed) {
+            return applePlace
+        }
+
+        // Tier 3: Open-Meteo Geocoding API
         if let openMeteo = try? await geocodeOpenMeteo(trimmed) {
             return openMeteo
         }
 
-        // Tier 3: Nominatim fallback
+        // Tier 4: Nominatim fallback
         if let nominatim = try? await geocodeNominatim(trimmed) {
             return nominatim
         }
 
         throw TripError.placeNotFound(trimmed)
+    }
+
+    public static func resolvePlaceWithAppleMaps(_ query: String) async -> TripPlace? {
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        let search = MKLocalSearch(request: request)
+        guard let response = try? await search.start(),
+              let item = response.mapItems.first,
+              let location = item.placemark.location else {
+            return nil
+        }
+        let pm = item.placemark
+        let primary = pm.locality ?? item.name ?? pm.administrativeArea ?? query
+        let admin = pm.administrativeArea ?? ""
+        let country = pm.country ?? ""
+        let display: String
+        if !admin.isEmpty && admin != primary {
+            display = "\(primary), \(admin)"
+        } else if !country.isEmpty && country != primary && country != "United States" {
+            display = "\(primary), \(country)"
+        } else {
+            display = primary
+        }
+        return TripPlace(
+            displayName: display,
+            latitude: location.coordinate.latitude,
+            longitude: location.coordinate.longitude,
+            isRegion: false
+        )
     }
 
     private static func geocodeOpenMeteo(_ query: String) async throws -> TripPlace? {
@@ -517,12 +552,44 @@ public enum TripService {
         return earthRadiusMiles * c
     }
 
+    public static func downsampleCoordinates(_ coords: [TripCoordinate], maxPoints: Int = 100) -> [TripCoordinate] {
+        guard maxPoints >= 2, coords.count > maxPoints else { return coords }
+        var result: [TripCoordinate] = []
+        result.reserveCapacity(maxPoints)
+        let step = Double(coords.count - 1) / Double(maxPoints - 1)
+        for i in 0..<(maxPoints - 1) {
+            let idx = min(coords.count - 1, Int((Double(i) * step).rounded()))
+            result.append(coords[idx])
+        }
+        if let last = coords.last {
+            result.append(last)
+        }
+        return result
+    }
+
+    public static func computeDayMilestones(route: [TripCoordinate], drivingDays: Int) -> [TripMilestone] {
+        guard drivingDays >= 2, route.count >= 4 else { return [] }
+        var milestones: [TripMilestone] = []
+        for night in 1..<drivingDays {
+            let fraction = Double(night) / Double(drivingDays)
+            let idx = min(route.count - 2, max(1, Int((Double(route.count - 1) * fraction).rounded())))
+            milestones.append(TripMilestone(
+                id: "night-\(night)",
+                label: "Night \(night)",
+                coordinate: route[idx]
+            ))
+        }
+        return milestones
+    }
+
     public static func buildSnapshot(
         origin: TripPlace,
         destination: TripPlace,
         osrmDistanceMeters: Double?,
         osrmDurationSeconds: Double?,
-        osrmNoRoute: Bool
+        osrmNoRoute: Bool,
+        routeCoordinates: [TripCoordinate] = [],
+        routeSource: String? = nil
     ) -> TripSnapshot {
         let airMiles = max(1, Int(haversineMiles(
             lat1: origin.latitude,
@@ -589,6 +656,10 @@ public enum TripService {
             recommendedMode = "Fly"
         }
 
+        let milestones = isDrivable
+            ? computeDayMilestones(route: routeCoordinates, drivingDays: recommendedDrivingDays ?? 1)
+            : []
+
         return TripSnapshot(
             originName: origin.displayName,
             destinationName: destination.displayName,
@@ -602,7 +673,12 @@ public enum TripService {
             isEstimated: isEstimated,
             estimatedFlightMinutes: estimatedFlightMinutes,
             recommendedDrivingDays: recommendedDrivingDays,
-            recommendedMode: recommendedMode
+            recommendedMode: recommendedMode,
+            originCoordinate: TripCoordinate(latitude: origin.latitude, longitude: origin.longitude),
+            destinationCoordinate: TripCoordinate(latitude: destination.latitude, longitude: destination.longitude),
+            routeCoordinates: routeCoordinates,
+            milestones: milestones,
+            routeSource: routeSource
         )
     }
 
@@ -615,16 +691,58 @@ public enum TripService {
         return (14.0...72.0).contains(place.latitude) && (-168.0 ... -52.0).contains(place.longitude)
     }
 
+    public static func computeAppleMapsRoute(
+        from origin: TripPlace,
+        to destination: TripPlace
+    ) async -> (meters: Double, seconds: Double, coords: [TripCoordinate])? {
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(
+            coordinate: CLLocationCoordinate2D(latitude: origin.latitude, longitude: origin.longitude)
+        ))
+        request.destination = MKMapItem(placemark: MKPlacemark(
+            coordinate: CLLocationCoordinate2D(latitude: destination.latitude, longitude: destination.longitude)
+        ))
+        request.transportType = .automobile
+        request.requestsAlternateRoutes = false
+
+        let directions = MKDirections(request: request)
+        guard let response = try? await directions.calculate(),
+              let route = response.routes.first,
+              route.distance > 0 else {
+            return nil
+        }
+
+        let pointCount = route.polyline.pointCount
+        let pts = route.polyline.points()
+        var rawCoords: [TripCoordinate] = []
+        rawCoords.reserveCapacity(pointCount)
+        for i in 0..<pointCount {
+            let coord = pts[i].coordinate
+            rawCoords.append(TripCoordinate(latitude: coord.latitude, longitude: coord.longitude))
+        }
+        let sampled = downsampleCoordinates(rawCoords, maxPoints: 100)
+        return (route.distance, route.expectedTravelTime, sampled)
+    }
+
     public static func planTrip(origin: String, destination: String) async throws -> TripSnapshot {
         async let resolvedOrigin = resolvePlace(origin)
         async let resolvedDest = resolvePlace(destination)
         let (o, d) = try await (resolvedOrigin, resolvedDest)
 
-        var osrmMeters: Double? = nil
-        var osrmSeconds: Double? = nil
+        var routeMeters: Double? = nil
+        var routeSeconds: Double? = nil
+        var routeCoords: [TripCoordinate] = []
+        var routeSource: String? = nil
         var osrmNoRoute = false
 
-        if let url = URL(string: "https://router.project-osrm.org/route/v1/driving/\(o.longitude),\(o.latitude);\(d.longitude),\(d.latitude)?overview=false&steps=false") {
+        // Tier 1: Native Apple Maps MKDirections
+        if let appleRoute = await computeAppleMapsRoute(from: o, to: d) {
+            routeMeters = appleRoute.meters
+            routeSeconds = appleRoute.seconds
+            routeCoords = appleRoute.coords
+            routeSource = "Apple Maps"
+        } else if let url = URL(string: "https://router.project-osrm.org/route/v1/driving/\(o.longitude),\(o.latitude);\(d.longitude),\(d.latitude)?overview=simplified&geometries=geojson&steps=false") {
+            // Tier 2: OSRM fallback with GeoJSON polyline
             var req = URLRequest(url: url)
             req.timeoutInterval = 8
             if let (data, _) = try? await URLSession.shared.data(for: req),
@@ -635,8 +753,17 @@ public enum TripService {
                 } else if code == "Ok",
                           let routes = json["routes"] as? [[String: Any]],
                           let first = routes.first {
-                    osrmMeters = first["distance"] as? Double
-                    osrmSeconds = first["duration"] as? Double
+                    routeMeters = first["distance"] as? Double
+                    routeSeconds = first["duration"] as? Double
+                    if let geom = first["geometry"] as? [String: Any],
+                       let coords = geom["coordinates"] as? [[Double]] {
+                        let parsed = coords.compactMap { pair -> TripCoordinate? in
+                            guard pair.count >= 2 else { return nil }
+                            return TripCoordinate(latitude: pair[1], longitude: pair[0])
+                        }
+                        routeCoords = downsampleCoordinates(parsed, maxPoints: 100)
+                    }
+                    routeSource = "OpenStreetMap"
                 }
             }
         }
@@ -644,9 +771,11 @@ public enum TripService {
         return buildSnapshot(
             origin: o,
             destination: d,
-            osrmDistanceMeters: osrmMeters,
-            osrmDurationSeconds: osrmSeconds,
-            osrmNoRoute: osrmNoRoute
+            osrmDistanceMeters: routeMeters,
+            osrmDurationSeconds: routeSeconds,
+            osrmNoRoute: osrmNoRoute,
+            routeCoordinates: routeCoords,
+            routeSource: routeSource
         )
     }
 }

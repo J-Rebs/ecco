@@ -83,6 +83,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     appearanceSection
                     everydayContextSection
+                    voiceSection
                     assistantModelSection
                     macGuideSection
                     privacyStorageSection
@@ -93,6 +94,10 @@ struct SettingsView: View {
         }
         .frame(width: 580, height: 640)
         .background(theme.surface)
+        .onAppear {
+            viewModel.loadMacManualStatusIfNeeded()
+            viewModel.refreshAvailableVoices()
+        }
         .alert(
             pendingCleanup?.title ?? "Delete Chats",
             isPresented: Binding(
@@ -194,93 +199,171 @@ struct SettingsView: View {
                         viewModel.savePreferences()
                     }
                 }
+
+                Divider()
+                    .background(theme.outlineVariant)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Web Search for Live Info", isOn: $viewModel.preferences.webSearchEnabled)
+                        .font(EccoTypography.bodySm.weight(.semibold))
+                        .foregroundColor(theme.onSurface)
+                        .onChange(of: viewModel.preferences.webSearchEnabled) { _ in
+                            viewModel.savePreferences()
+                        }
+                    Text("Lets Ecco look up current events, stock news, or questions you ask it to search online.")
+                        .font(EccoTypography.bodySm)
+                        .foregroundColor(theme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+
+    private var voiceSection: some View {
+        SettingsCard(
+            title: "Voice",
+            subtitle: "Talk directly to Ecco with Liquid LFM3-Omni and hear replies aloud while they appear in chat."
+        ) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Voice Replies")
+                        .font(EccoTypography.bodySm.weight(.semibold))
+                        .foregroundColor(theme.onSurface)
+
+                    Picker("Voice Replies", selection: $viewModel.preferences.voiceReplyMode) {
+                        ForEach(VoiceReplyMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .onChange(of: viewModel.preferences.voiceReplyMode) { _ in
+                        viewModel.savePreferences()
+                    }
+
+                    Text("When I Talk speaks replies automatically after you use the microphone. Always speaks every reply.")
+                        .font(EccoTypography.bodySm)
+                        .foregroundColor(theme.onSurfaceVariant)
+                }
+
+                if viewModel.hasMultipleVoices {
+                    Divider()
+                        .background(theme.outlineVariant)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Liquid Voice")
+                            .font(EccoTypography.bodySm.weight(.semibold))
+                            .foregroundColor(theme.onSurface)
+
+                        HStack(spacing: 10) {
+                            Picker(
+                                "Liquid Voice",
+                                selection: Binding(
+                                    get: { viewModel.activeVoiceOption.id },
+                                    set: { newID in
+                                        if let match = viewModel.availableVoices.first(where: { $0.id == newID }) {
+                                            viewModel.selectVoice(match)
+                                        }
+                                    }
+                                )
+                            ) {
+                                ForEach(viewModel.availableVoices) { voice in
+                                    Text(voice.displayName).tag(voice.id)
+                                }
+                            }
+                            .labelsHidden()
+
+                            Button {
+                                viewModel.previewSelectedVoice()
+                            } label: {
+                                Label("Preview", systemImage: "play.fill")
+                            }
+                            .buttonStyle(AzulejoSecondaryButtonStyle(compact: true))
+                        }
+
+                        Text("Natural 24 kHz neural speech generated locally on your Mac by Liquid LFM3-Omni.")
+                            .font(EccoTypography.bodySm)
+                            .foregroundColor(theme.onSurfaceVariant)
+                    }
+                }
+
+                Divider()
+                    .background(theme.outlineVariant)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Auto-send after speaking", isOn: $viewModel.preferences.voiceAutoSend)
+                        .font(EccoTypography.bodySm.weight(.semibold))
+                        .foregroundColor(theme.onSurface)
+                        .onChange(of: viewModel.preferences.voiceAutoSend) { _ in
+                            viewModel.savePreferences()
+                        }
+                    Text("Automatically sends your spoken question after a brief pause. Turn off to review before sending.")
+                        .font(EccoTypography.bodySm)
+                        .foregroundColor(theme.onSurfaceVariant)
+                }
+
+                Divider()
+                    .background(theme.outlineVariant)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Verbose voice (read full replies)", isOn: $viewModel.preferences.voiceVerboseMode)
+                        .font(EccoTypography.bodySm.weight(.semibold))
+                        .foregroundColor(theme.onSurface)
+                        .onChange(of: viewModel.preferences.voiceVerboseMode) { _ in
+                            viewModel.savePreferences()
+                        }
+                    Text("When off, Ecco speaks a short summary of long replies so the voice stays clear. Click Read All on any message to hear the full text.")
+                        .font(EccoTypography.bodySm)
+                        .foregroundColor(theme.onSurfaceVariant)
+                }
             }
         }
     }
 
     private var assistantModelSection: some View {
-        SettingsCard(title: "Assistant Model (Runs on This Mac)") {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(ModelCatalog.presets) { preset in
-                    let installed = ModelCatalog.isInstalled(preset)
-                    let selected = viewModel.preferences.selectedModelId == preset.id
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(preset.displayName)
-                                    .font(EccoTypography.bodyMd.weight(selected ? .semibold : .medium))
-                                    .foregroundColor(theme.onSurface)
-                                if selected {
-                                    Text("Active")
-                                        .font(EccoTypography.labelMd)
-                                        .foregroundColor(theme.onSecondaryContainer)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(theme.secondaryContainer)
-                                        .cornerRadius(EccoRadius.sm)
-                                }
-                            }
-                            Text("\(preset.subtitle) (\(preset.sizeLabel))")
-                                .font(EccoTypography.bodySm)
-                                .foregroundColor(theme.onSurfaceVariant)
-                        }
-                        Spacer()
-                        if viewModel.isDownloadingModel {
-                            ProgressView()
-                                .scaleEffect(0.7)
-                        } else if installed {
-                            if selected {
-                                Button("Using") {
-                                    viewModel.selectModel(preset)
-                                }
-                                .buttonStyle(AzulejoSecondaryButtonStyle(compact: true))
-                                .disabled(true)
-                            } else {
-                                Button("Use") {
-                                    viewModel.selectModel(preset)
-                                }
-                                .buttonStyle(AzulejoPrimaryButtonStyle(compact: true))
-                            }
-                        } else {
-                            Button("Download") {
-                                viewModel.downloadModel(preset)
-                            }
-                            .buttonStyle(AzulejoSecondaryButtonStyle(compact: true))
+        SettingsCard(
+            title: "Ecco Omni Engine (Runs on This Mac)",
+            subtitle: "One unified Liquid model powers chat, natural voice, and image understanding."
+        ) {
+            let omni = ModelCatalog.omniPreset
+            let installed = ModelCatalog.isInstalled(omni)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(omni.displayName)
+                            .font(EccoTypography.bodyMd.weight(.semibold))
+                            .foregroundColor(theme.onSurface)
+                        if installed {
+                            Text("Active")
+                                .font(EccoTypography.labelMd)
+                                .foregroundColor(theme.onSecondaryContainer)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(theme.secondaryContainer)
+                                .cornerRadius(EccoRadius.sm)
                         }
                     }
-                    .padding(.vertical, 4)
-
-                    if preset.id != ModelCatalog.presets.last?.id {
-                        Rectangle()
-                            .fill(theme.outlineVariant.opacity(0.6))
-                            .frame(height: 1)
-                    }
+                    Text("\(omni.subtitle) (\(omni.sizeLabel))")
+                        .font(EccoTypography.bodySm)
+                        .foregroundColor(theme.onSurfaceVariant)
                 }
 
-                Rectangle()
-                    .fill(theme.outlineVariant)
-                    .frame(height: 1)
-                    .padding(.vertical, 2)
+                Spacer()
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Custom Local Model (.gguf)")
-                            .font(EccoTypography.bodyMd.weight(.medium))
-                            .foregroundColor(theme.onSurface)
-                        if let path = viewModel.preferences.customModelPath, !path.isEmpty {
-                            Text(path)
-                                .font(EccoTypography.labelMd)
-                                .foregroundColor(theme.onSurfaceVariant)
-                                .lineLimit(1)
-                        }
+                if viewModel.isDownloadingModel {
+                    ProgressView()
+                        .scaleEffect(0.7)
+                } else if installed {
+                    Button("Installed") {}
+                        .buttonStyle(AzulejoSecondaryButtonStyle(compact: true))
+                        .disabled(true)
+                } else {
+                    Button("Download") {
+                        viewModel.downloadOmniModel()
                     }
-                    Spacer()
-                    Button("Choose File...") {
-                        viewModel.chooseCustomGGUF()
-                    }
-                    .buttonStyle(AzulejoSecondaryButtonStyle(compact: true))
+                    .buttonStyle(AzulejoPrimaryButtonStyle(compact: true))
                 }
             }
+            .padding(.vertical, 4)
         }
     }
 
@@ -343,7 +426,7 @@ struct SettingsView: View {
                     .disabled(!viewModel.hasAnyDeletableHistory)
                 }
 
-                Text("Your chats, dietary notes, documents, and Mac User Guide lookups stay 100% on your Mac. Only live weather (Open-Meteo) and trip-route (Open-Meteo & OpenStreetMap) lookups reach out online.")
+                Text("Your chats, voice input & playback, dietary notes, documents, and Mac User Guide lookups stay 100% on your Mac. Only live weather (Open-Meteo), trip-route & local-place lookups (Apple Maps, Open-Meteo & OpenStreetMap), stock quotes, and optional web searches reach out online.")
                     .font(EccoTypography.bodySm)
                     .foregroundColor(theme.onSurfaceVariant)
 
